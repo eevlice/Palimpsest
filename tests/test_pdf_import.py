@@ -1521,6 +1521,28 @@ check("marker reader: a table without rules is one block per row, cells left to 
 check("marker reader: a label inside a Marker picture is figure text, the picture an item",
       pg["fig_text"] == ["axis"] and [it["kind"] for it in pg["items"]] == ["image"] and "axis" not in [t for _, t in txt],
       (pg["fig_text"], pg["items"]))
+# Marker's box holds a first paragraph and the first line of the next one, the rest of that paragraph is a box of
+# its own (zukav's pattern): the paragraph rules (a first-line indent) set the break, not Marker's boxes
+FULL = "words " * 8                                                   # 48 chars x 5.5 = 264 pt: a full line
+z = (line(FULL + "one", 60, 100) + line("ends here.", 60, 114, idx0=60)
+     + line(FULL + "two", 80, 128, idx0=80) + line(FULL + "goes", 60, 142, idx0=140) + line("on and ends.", 60, 156, idx0=200))
+zp = dict(W=500, H=700, blocks=[dict(t="Text", bbox=[55, 88, 350, 131]), dict(t="Text", bbox=[55, 131, 350, 160])])
+pz = P.marker_blocks(1, 500, 700, z, [], frozenset(), [], [], [], zp)
+check("marker reader: a paragraph split across Marker boxes is rejoined, the break falls at the first-line indent",
+      [b["text"] for b in pz["blocks"]] == [FULL + "one ends here.", FULL + "two " + FULL + "goes on and ends."],
+      [b["text"] for b in pz["blocks"]])
+
+# a bibliography page set with a hanging indent that Marker reads as one block (far_calls' pattern): one block per entry
+bib, y, k = [], 100, 0
+for e in range(6):
+    bib += line(FULL + "entry%d" % e, 60, y, idx0=k); y += 14; k += 60
+    for c in range(e % 3):                                            # 0, 1 or 2 indented continuation lines
+        bib += line(("more " * 9 if c < (e % 3) - 1 else "Press, 2001."), 75, y, idx0=k); y += 14; k += 60
+bp = dict(W=500, H=700, blocks=[dict(t="Text", bbox=[55, 88, 350, y])])
+pb = P.marker_blocks(1, 500, 700, bib, [], frozenset(), [], [], [], bp)
+check("marker reader: hanging-indent entries in one Marker block are one block each",
+      [b["text"].split()[8] for b in pb["blocks"]] == ["entry%d" % e for e in range(6)], [b["text"][:60] for b in pb["blocks"]])
+
 bx = lambda n, x0, top, x1, bot: dict(n=n, x0=x0, top=top, x1=x1, bot=bot)
 got = [b["n"] for b in P._top_down([bx("foot", 60, 680, 300, 690), bx("body", 60, 200, 300, 400), bx("head", 60, 100, 300, 120),
                                      bx("right", 320, 50, 480, 300)])]

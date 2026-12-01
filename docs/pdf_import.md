@@ -58,23 +58,31 @@ these are fixed values in `_shape_roles`, not thresholds. A deviation no rule na
 
 ## Marker reader (trial, `PALIMPSEST_READER=marker`)
 
-The default reader is the one above (`eski`). With `PALIMPSEST_READER=marker`, stage 3 takes its layout from Marker
+The default reader is the one above (`eski`). With `PALIMPSEST_READER=marker`, stage 3 takes its regions from Marker
 (`marker_reader.py`: marker-pdf with OCR and LLM off, cached per PDF under `~/.palimpsest/cache/marker`, or
 `PALIMPSEST_MARKER_CACHE`; `PALIMPSEST_MARKER_PY` runs it in a separate Python). The text is still pdfium's:
 `marker_blocks` builds lines from the glyphs (stage 2) and gives each to the Marker block holding most of it (the
-smallest, where boxes overlap). Then:
+smallest, where boxes overlap). Marker gives the regions, our typographic rules the paragraphs:
 
-- A Marker block is split where a line's style changes (not an inline run) or a list item starts; gaps and indents
-  are Marker's.
-- A line no block holds is an orphan block at its place (counted in `page["mk"]`); the margin stage removes it when it
-  is a running head or folio.
 - Order is Marker's, except that a block wholly above another in its column comes first (`_top_down`).
+- Running text (Marker's Text, ListItem and the like, and lines no block holds) that follows on in one column and box
+  is read as one run of lines; the stage-3 paragraph rules (`_paragraphs`) set its paragraphs: style change, gap,
+  overlap, list item, first-line indent, plus a speaker's line in a dialogue and, when the run is set with a hanging
+  indent (`_hanging`: a bibliography, a notes list), each entry's first line. Marker joins short lines (dialogue,
+  verse, entries) and splits paragraphs where no break is; these rules undo both.
+- Headings, page heads and feet, captions, contents keep Marker's block, split at a style change or a list item. A
+  table Marker sees without rules stays text, one block per row; ruled tables are found as before.
 - Pictures are Marker's (vector diagrams too) plus pdfium images Marker missed; lettering inside goes as before.
-  Ruled tables are found as before; a table Marker sees without rules stays text, one block per row.
+- A paragraph made only of lines no Marker block held is an orphan (asked on the review screen, grouped per stretch).
 - Blocks and lines carry Marker's type in `mk`. A `PageHeader`/`PageFooter` line in the margin goes, unless it starts
   with a callout's number on its page (a footnote).
+- Roles: Marker sets no quote apart, and a hanging or slight indent alone was the old reader's error on notes and
+  references; an epigraph or block quote needs strong evidence: a line of dialogue among others, or a layout set
+  apart (indent, narrow, centered) together with another style (font, smaller, italic).
+- A front page (up to the contents, else the first chapter) with © or an ISBN is a colophon whatever its type.
+- A paragraph cut by a page break may go on after an opening quote or bracket (“word …).
 
-Stages 4–8 are the same for both readers.
+Stages 4–8 are otherwise the same for both readers.
 
 ## Scanned PDFs
 
@@ -310,7 +318,7 @@ first version of the importer; later rounds are the karne rounds, with the test 
 | `display_size` | 1.4 | display type (this many times the body) may run longer as a heading | round 5, Characters (profiles) |
 | `heading_min_size` | 0.6 | a heading is at least this share of the body size | round 1 |
 | `marginal_share` | 0.5 | a small style mostly (this share) in the margin is a running head, not a heading | round 1 |
-| `head_min_blocks` | 5 | a heading style has at least this many blocks | round 0 |
+| `head_min_blocks` | 5 | a heading style has at least this many lines (Marker sets a two-line title as one block) | round 0; marker A2 |
 | `head_min_pages` | 3 | ...on this many pages | round 0 |
 | `head_min_chars` | 4 | ...this many characters per block | round 0 |
 | `head_short_display` | 0.8 | ...this share of short blocks for display type (short by characters only: a long title wraps to 4+ lines) | round 5, Characters; marker A |

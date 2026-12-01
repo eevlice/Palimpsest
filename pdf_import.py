@@ -185,7 +185,7 @@ THRESHOLDS = {
     "display_size": 1.4,          # display type (this many times the body) may run longer as a heading - round 5, Characters (profiles)
     "heading_min_size": 0.6,      # a heading is at least this share of the body size - round 1
     "marginal_share": 0.5,        # a small style mostly (this share) in the margin is a running head, not a heading - round 1
-    "head_min_blocks": 5,         # a heading style has at least this many blocks - round 0
+    "head_min_blocks": 5,         # a heading style has at least this many lines (Marker sets a two-line title as one block) - round 0; marker A2
     "head_min_pages": 3,          # ...on this many pages - round 0
     "head_min_chars": 4,          # ...this many characters per block - round 0
     "head_short_display": 0.8,    # ...this share of short blocks for display type (short by characters only: a long title wraps to 4+ lines) - round 5, Characters; marker A
@@ -310,6 +310,7 @@ class PdfImportError(Exception):
 HEAD = {"kısım": 1, "bölüm": 2, "alt başlık 1": 3, "alt başlık 2": 4}   # internal depth
 MD_LEVEL = {1: 1, 2: 1, 3: 2, 4: 3}                                    # '#' count written to the markdown
 NUM = re.compile(r"^\s*\d+\.\s")
+YEAR = re.compile(r"^\s*[12]\d{3}\.\s")         # "1928. That year ...": a sentence, not list item 1928 (Marker reader)
 ITEM = re.compile(r"^\s*(\d+\.|[•◦▪●■])\s")      # a list item starts: numbered or bulleted
 DASH = re.compile(r"^\s*[—–―]")
 ORNAMENT_FONT = re.compile(r"dingbat|symbol|ornament|wingding|fleuron|picto", re.I)
@@ -1010,17 +1011,9 @@ def _tables(page_no, chars, hl, vl):
     return chars, items
 
 
-def build_blocks(page_no, W, H, chars, boxes, orn_fonts=frozenset(), images=(), hl=(), vl=()):
-    chars, src_chars, orn_chars, rotated = _page_text(W, H, chars, orn_fonts)
-    chars, items, fig_words, fig_text = _figures(page_no, chars, images, orn_fonts)
-    chars, tables = _tables(page_no, chars, hl, vl)
-    items += tables
-    lines = build_lines(chars, page_no, orn_fonts)
-    for l in lines:
-        _prepare_line(l)
-        l["box"] = _in_box(l, boxes)
-    if two_column_suspect([l for l in lines if l["size"] < T["col_max_size"]], W)[0]:
-        lines = _two_column_order(lines, W)
+def _paragraph_ctx(lines, W):
+    """what the paragraph rules measure on a whole page: the usual left edge per style (in or out of a box), the line
+    pitch per style, the right edge of full lines"""
     margin_c = collections.defaultdict(collections.Counter)
     for l in lines:
         margin_c[(l["style"], l["box"] is not None)][round(l["x0"])] += 1
@@ -1030,14 +1023,37 @@ def build_blocks(page_no, W, H, chars, boxes, orn_fonts=frozenset(), images=(), 
         if a["style"] == b["style"] and 0 < b["base"] - a["base"] < T["pitch_max_em"] * a["size"]:
             pitch[a["style"]].append(b["base"] - a["base"])
     pit = {k: statistics.median(v) for k, v in pitch.items()}
+    full = [l["x1"] for l in lines if len(l["plain"].split()) >= T["full_line_words"]]
+    right = statistics.median(full) if full else W
+    return margin, pit, right
+
+
+def _hanging(lines, margin):
+    """lines set as hanging-indent entries (a bibliography, a notes list): the indented lines come in runs at least
+    as long as the runs of lines at the left edge, and two entries or more start at the edge"""
+    runs, prev = [], None
+    for l in lines:
+        ind = l["x0"] - margin.get((l["style"], l["box"] is not None), l["x0"]) > T["indent_em"] * l["size"]
+        if runs and ind == prev:
+            runs[-1][1] += 1
+        else:
+            runs.append([ind, 1])
+        prev = ind
+    flush = [n for ind, n in runs if not ind]
+    ind = [n for ind, n in runs[1:] if ind]              # a first line indented on its own is a paragraph's
+    return len(flush) >= 2 and len(ind) >= 2 and statistics.mean(ind) >= statistics.mean(flush)
+
+
+def _paragraphs(lines, page_no, ctx, marker=False):
+    """Stage 3's paragraph rules over lines in reading order: a new block at a style change (not an inline run), a
+    change of box, a gap, an overlap, a list item, a first-line indent. With marker=True (the lines of one Marker
+    region) also before a speaker's line in a dialogue and, in hanging-indent entries, at each entry's first line."""
+    margin, pit, right = ctx
     blocks, cur = [], None
 
     def new(l):
         return dict(lines=[l], style=l["style"], box=l["box"], page=page_no, list=bool(ITEM.match(l["plain"])),
                     mix=collections.Counter(l["mix"]))
-
-    full = [l["x1"] for l in lines if len(l["plain"].split()) >= T["full_line_words"]]
-    right = statistics.median(full) if full else W
 
     def inline_run(l, a):
         """a line whose own majority style differs from the block's is still the block's text when the change is an
@@ -1054,6 +1070,9 @@ def build_blocks(page_no, W, H, chars, boxes, orn_fonts=frozenset(), images=(), 
         return (abs(l["x0"] - a["x0"]) < T["indent_same_pt"] and a["x0"] - mg > T["indent_em"] * l["size"]
                 and a["x1"] >= right - T["indented_full_em"] * a["size"]
                 and not terminal(a["plain"]))
+    indent = lambda l, mg: l["x0"] - mg > T["indent_em"] * l["size"]
+    dialogue = marker and sum(bool(SPEAKER.match(l["plain"])) for l in lines) >= 2
+    hanging = marker and _hanging(lines, margin)
     for l in lines:
         if cur is None:
             cur = new(l)
@@ -1068,8 +1087,14 @@ def build_blocks(page_no, W, H, chars, boxes, orn_fonts=frozenset(), images=(), 
             brk = True
         elif gap > T["para_gap"] * ref or (gap < T["overlap_em"] * l["size"] and l["x0"] < a["x1"]):
             brk = True
-        elif ITEM.match(l["plain"]) and len(l["plain"].strip()) > T["item_min_chars"]:
+        elif ITEM.match(l["plain"]) and len(l["plain"].strip()) > T["item_min_chars"] and not (marker and YEAR.match(l["plain"])):
             brk = True
+        elif marker and speaker(l["plain"], dialogue):
+            brk = True                                  # a line of dialogue opens with its speaker's name
+        elif hanging:
+            # entries set with a hanging indent (a bibliography, notes): an indented line goes on with its entry, a
+            # line at the left edge starts the next one
+            brk = not indent(l, mg)
         elif (l["x0"] - mg > T["indent_em"] * l["size"] and not (cur["list"] and l["x0"] >= cur["lines"][0]["x0"] - T["list_slack"])
               and not indented_run(l, a, mg)):
             brk = True
@@ -1084,6 +1109,21 @@ def build_blocks(page_no, W, H, chars, boxes, orn_fonts=frozenset(), images=(), 
             cur["style"] = cur["mix"].most_common(1)[0][0]     # a block's role follows its dominant style
     if cur:
         blocks.append(cur)
+    return blocks
+
+
+def build_blocks(page_no, W, H, chars, boxes, orn_fonts=frozenset(), images=(), hl=(), vl=()):
+    chars, src_chars, orn_chars, rotated = _page_text(W, H, chars, orn_fonts)
+    chars, items, fig_words, fig_text = _figures(page_no, chars, images, orn_fonts)
+    chars, tables = _tables(page_no, chars, hl, vl)
+    items += tables
+    lines = build_lines(chars, page_no, orn_fonts)
+    for l in lines:
+        _prepare_line(l)
+        l["box"] = _in_box(l, boxes)
+    if two_column_suspect([l for l in lines if l["size"] < T["col_max_size"]], W)[0]:
+        lines = _two_column_order(lines, W)
+    blocks = _paragraphs(lines, page_no, _paragraph_ctx(lines, W))
     for b in blocks:
         _finish_block(b)
     return dict(p=page_no, W=W, H=H, blocks=blocks, boxes=boxes, rotated=rotated, items=items, fig_words=fig_words,
@@ -1093,6 +1133,7 @@ def build_blocks(page_no, W, H, chars, boxes, orn_fonts=frozenset(), images=(), 
 # Marker's block types (marker_reader): pictures, tables, and the rest, which hold text
 MK_PICTURE = {"Picture", "Figure", "Diagram"}
 MK_TABLE = {"Table", "Form"}
+MK_FLOW = {"Text", "ListItem", "TextInlineMath", "ComplexRegion", "Footnote", "Code"}     # running text
 
 
 def _overlap(l, bb):
@@ -1183,7 +1224,11 @@ def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage)
                 cur.append(l)
         return parts
     order = lambda l: (round(l["base"]), l["x0"])
-    blocks, empty = [], 0
+
+    def region(ls, mk, flow):
+        return dict(lines=ls, mk=mk, flow=flow, x0=min(l["x0"] for l in ls), x1=max(l["x1"] for l in ls),
+                    top=min(l["top"] for l in ls), bot=max(l["bot"] for l in ls))
+    regions, empty = [], 0
     for k, mb in enumerate(texts):
         ls = sorted(own.get(k, ()), key=order)
         if not ls:
@@ -1197,25 +1242,44 @@ def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage)
                     rows[-1].append(l)
                 else:
                     rows.append([l])
-            blocks += [block(sorted(r, key=lambda l: l["x0"]), mb["t"]) for r in rows]
+            regions += [region(sorted(r, key=lambda l: l["x0"]), mb["t"], False) for r in rows]
+        elif mb["t"] in MK_FLOW:
+            regions.append(region(ls, mb["t"], True))
         else:
-            blocks += [block(part, mb["t"]) for part in split(ls)]
-    # an orphan line goes before the first block (in reading order) below it in its column, else at the end; orphan
-    # lines next to each other in one style are one block
-    for l in sorted(orphans, key=order):
-        prev = next((b for b in blocks if b.get("orphan") and b["style"] == l["style"]
-                     and 0 < l["base"] - b["lines"][-1]["base"] < T["pitch_max_em"] * l["size"]
-                     and abs(l["x0"] - b["x0"]) < T["indent_em"] * l["size"]), None)
-        if prev:
-            prev["lines"].append(l)
-            prev["mix"].update(l["mix"])
-            _finish_block(prev)
+            regions += [region(part, mb["t"], False) for part in split(ls)]
+    # an orphan line is running text of its own, placed by position; the paragraph rules join it to its neighbours
+    # or not
+    regions += [region([l], None, True) for l in orphans]
+    marked = [r for r in regions if r["mk"]]
+    at = lambda r: next((i for i, x in enumerate(marked) if x["top"] >= r["bot"] and x["x0"] < r["x1"] and r["x0"] < x["x1"]),
+                        len(marked))
+    pos = {id(r): i for i, r in enumerate(marked)}
+    regions = _top_down(sorted(regions, key=lambda r: (at(r), 0) if r["mk"] is None else (pos[id(r)], 1)))
+    # Marker gives the regions; inside running text (consecutive text regions in one column, in one box or none) the
+    # paragraph rules set the paragraphs: Marker joins short lines (dialogue, verse, list entries) and splits
+    # paragraphs where no break is
+    ctx = _paragraph_ctx(sorted(lines, key=order), W)
+    blocks, run = [], []
+
+    def flush():
+        if run:
+            for b in _paragraphs([l for r in run for l in r["lines"]], page_no, ctx, marker=True):
+                blocks.append(block(b["lines"], collections.Counter(l["mk"] for l in b["lines"]).most_common(1)[0][0]))
+                if all(l["mk"] is None for l in b["lines"]):
+                    blocks[-1]["orphan"] = True
+            run.clear()
+    for r in regions:
+        last = run[-1] if run else None
+        if r["flow"] and last and (min(r["x1"], last["x1"]) - max(r["x0"], last["x0"]) > 0 and r["top"] >= last["top"]
+                                   and r["lines"][0]["box"] == last["lines"][-1]["box"]):
+            run.append(r)
             continue
-        b = block([l], None)
-        b["orphan"] = True
-        at = next((i for i, x in enumerate(blocks) if x["top"] >= l["bot"] and x["x0"] < l["x1"] and l["x0"] < x["x1"]), len(blocks))
-        blocks.insert(at, b)
-    blocks = _top_down(blocks)
+        flush()
+        if r["flow"]:
+            run.append(r)
+        else:
+            blocks.append(block(r["lines"], r["mk"]))
+    flush()
     return dict(p=page_no, W=W, H=H, blocks=blocks, boxes=boxes, rotated=rotated, items=items, fig_words=fig_words,
                 fig_text=fig_text, src_chars=src_chars, orn_chars=orn_chars,
                 mk=dict(blocks=len(mbs), empty=empty, orphan_lines=len(orphans)))
@@ -1680,7 +1744,7 @@ class _Styles:
         display = lambda k: fam_of(k)[1] >= T["display_size"] * bsize
         big_enough = lambda k: fam_of(k)[1] >= T["heading_min_size"] * bsize
         marginal = lambda k: S[k]["edge"] / S[k]["blocks"] >= T["marginal_share"] and fam_of(k)[1] <= T["margin_size"] * bsize
-        cands = [k for k, s in S.items() if k not in sugg and s["blocks"] >= T["head_min_blocks"] and len(s["pages"]) >= T["head_min_pages"]
+        cands = [k for k, s in S.items() if k not in sugg and s["lines"] >= T["head_min_blocks"] and len(s["pages"]) >= T["head_min_pages"]
                  and s["chars"] / s["blocks"] >= T["head_min_chars"]
                  and (s["short_c"] if display(k) else s["short"]) / s["blocks"] >= (T["head_short_display"] if display(k) else T["short_share"])
                  and s["words"] / s["blocks"] <= (T["head_words_display"] if display(k) else T["head_words"])
@@ -1753,7 +1817,7 @@ class _Roles:
         sc = block["size"] + (T["score_caps"] if caps else 0) + (T["score_bold"] if w >= T["bold_weight"] else 0)
         best = None
         for k, (r, _) in self.sugg.items():
-            if r in HEAD and S[k]["blocks"] >= T["head_min_blocks"]:
+            if r in HEAD and S[k]["lines"] >= T["head_min_blocks"]:
                 d = abs(self.score(k, S[k]) - sc)
                 if best is None or d < best[0]:
                     best = (d, r)
@@ -1793,7 +1857,7 @@ class _Roles:
                             r = "epigraf" if len(b["lines"]) <= T["epigraph_lines"] else "şiir"
                     if r != "kutu-başlık" and DASH.match(txt) and len(b["lines"]) <= T["attrib_lines"] and prev in ("şiir", "epigraf"):
                         r = "atıf"
-                    if NUM.match(b["lines"][0]["plain"]) and r in ("gövde", "liste"):
+                    if NUM.match(b["lines"][0]["plain"]) and r in ("gövde", "liste") and not (self.marker and YEAR.match(b["lines"][0]["plain"])):
                         r = "liste"
                     if b["box"] is not None and r == "gövde":
                         r = "kutu"
@@ -1984,6 +2048,17 @@ class _ShapeRoles:
                 b["why"] = self._reasons(b, b["geo"])
         named = ("epigraf", "alıntı", "şiir")
         front = {p["p"] for p in self.pages[:_front(self.NP)]}
+        # Marker reader: Marker sets no quote apart from running text, and a hanging or slight indent alone was the
+        # old reader's error on notes and references; an epigraph or a quote needs strong typographic evidence: a line
+        # of dialogue (its speaker's name, among others), or a layout set apart together with another style
+        marker = self.marker
+        talk = {id(b) for k, (p, b) in enumerate(flow) if marker and SPEAKER.match(b["text"]) and any(
+            SPEAKER.match(flow[j][1]["text"]) for j in (k - 1, k + 1) if 0 <= j < len(flow))}
+
+        def strong(b):
+            why = set(b.get("why") or ())
+            return (not marker or id(b) in talk and bool(why)
+                    or bool(why & {"indent", "indent-right", "narrow", "centered"}) and (bool(b.get("font_dev")) or bool(why & {"smaller", "italic-block"})))
         # epigraphs first: right after a heading of the top two levels (a sub-section's own title starts none), a run
         # of at most four short set-apart blocks (60 words each, 150 in all), an attribution possibly among them, and
         # then the body resumes with a normal paragraph or a sub-heading
@@ -1992,7 +2067,7 @@ class _ShapeRoles:
                 continue
             run, words, j = [], 0, k + 1
             while (j < len(flow) and len(run) < T["epigraph_blocks"] and flow[j][1].get("why") and flow[j][1]["role"] not in HEAD
-                   and flow[j][1]["nwords"] <= T["epigraph_block_words"] and self._nameable(flow[j][1])):
+                   and flow[j][1]["nwords"] <= T["epigraph_block_words"] and self._nameable(flow[j][1]) and strong(flow[j][1])):
                 run.append(flow[j][1])
                 words += flow[j][1]["nwords"]
                 j += 1
@@ -2073,8 +2148,8 @@ class _ShapeRoles:
             if not over and (verse or (b["role"] in ("şiir", "epigraf") and shape and not g["hyphenated"])):
                 # (the style rule names short-lined multi-line blocks şiir/epigraf; away from a chapter start: verse)
                 b["role"], b["conf"] = "şiir", 0.9 if b["role"] == "şiir" else 0.7
-            elif (not over and ("indent" in why or "indent-right" in why) and "centered" not in why and prev is not None
-                  and prev["role"] in ("gövde", "liste", "alıntı") + tuple(HEAD) and body_next):
+            elif (not over and ("indent" in why or "indent-right" in why or id(b) in talk) and "centered" not in why and prev is not None
+                  and prev["role"] in ("gövde", "liste", "alıntı") + tuple(HEAD) and body_next and strong(b)):
                 b["role"], b["conf"] = "alıntı", 0.8 if "indent" in why and "indent-right" in why else 0.6
             elif b["role"] in ("şiir", "epigraf"):
                 b["conf"] = 0.5                 # named by its style only
@@ -2512,6 +2587,18 @@ class _Front:
                 if b["role"] == "ön sayfa" and len(key(b["text"])) >= 4:
                     seen[key(b["text"])].add((p["p"], b["size"] >= T["title_page_size"] * self.bsize))
         titles = {k for k, v in seen.items() if len({pg for pg, _ in v}) >= 2 and any(big for _, big in v)}
+        if self.marker:
+            # Marker reader: a colophon set in body type is no front matter by style; a front page (up to the contents,
+            # else up to the first chapter) carrying © or an ISBN is one whatever its type
+            toc = getattr(self, "toc", None)
+            first = (max(_front(self.NP), max(toc["pages"])) + 1 if toc else
+                     next((p["p"] for p in self.pages if any(b["role"] in ("kısım", "bölüm") for b in p["blocks"])), self.NP + 1))
+            for p in self.pages[:first - 1]:
+                text = " ".join(b["text"] for b in p["blocks"] if b["role"] != "sil")
+                if "©" in text or re.search(r"\bI\s?S\s?B\s?N\b", text, re.I):
+                    for b in p["blocks"]:
+                        if b["role"] != "sil":
+                            b["role"], b["flags"], b["conf"] = "ön sayfa", [], None
         for p in self.pages:
             front = [b for b in p["blocks"] if b["role"] == "ön sayfa"]
             if not front or p["cover"]:
@@ -2651,6 +2738,7 @@ class Doc(_Margins, _Objects, _Styles, _Roles, _ShapeRoles, _Notes, _Contents, _
     def __init__(self, pages):
         self.pages = pages
         self.NP = len(pages)
+        self.marker = any("mk" in p for p in pages)       # read with Marker's layout
         widths = [p["W"] for p in pages]
         self.W0 = statistics.median(widths) if widths else 0
         # 4. margins: text block, running heads/feet, folios, slugs, watermarks; box and two-column checks
@@ -3460,7 +3548,7 @@ def build_markdown(doc, first_idx, last_idx):
                 # A heading demoted to the paragraph going on (cont) joins whatever its font.
                 if (cur and not b.get("nojoin") and cur["page"] <= p["p"] and (fam_of(cur["style"]) == fam_of(b["style"]) or b.get("cont"))
                         and cur["box"] == box_here and not terminal(cur["text"])
-                        and (re.match(r"[*_]*[a-z]", text) or pending or b.get("cont"))):
+                        and (re.match(r"[*_“‘\"(\[]*[a-z]" if doc.marker else r"[*_]*[a-z]", text) or pending or b.get("cont"))):
                     prev_text = cur["text"]
                     j = join_hyphen(cur["text"], text, doc.hyphen_real, stats, mark="-", amb=amb)
                     cur["text"] = j if j is not None else cur["text"] + " " + text
