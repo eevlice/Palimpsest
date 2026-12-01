@@ -3917,7 +3917,7 @@ def analyse(pdf_bytes, first_page=None, last_page=None):
     orn = frozenset(f for f, c in font_count.items() if c < T["ornament_glyphs"] and ORNAMENT_FONT.search(f))
     tint = {i + 1: rp[3] for i, rp in enumerate(raw_pages)}
     pages = []
-    reader = os.environ.get("PALIMPSEST_READER", "eski")
+    reader = os.environ.get("PALIMPSEST_READER", "marker")      # (the old reader stays one release: =eski)
     mk = None
     if reader == "marker":
         import marker_reader

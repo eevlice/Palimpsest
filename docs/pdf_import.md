@@ -56,9 +56,9 @@ these are fixed values in `_shape_roles`, not thresholds. A deviation no rule na
 `stil-farkli` together with its reasons (`indent`, `indent-right`, `narrow`, `centered`, `right`, `ragged`,
 `italic-block`, `smaller`, `font`, `hanging`).
 
-## Marker reader (trial, `PALIMPSEST_READER=marker`)
+## Marker reader (the default; `PALIMPSEST_READER=eski` for the old one, this release only)
 
-The default reader is the one above (`eski`). With `PALIMPSEST_READER=marker`, stage 3 takes its regions from Marker
+Stage 3 takes its regions from Marker
 (`marker_reader.py`: marker-pdf with OCR and LLM off, cached per PDF under `~/.palimpsest/cache/marker`, or
 `PALIMPSEST_MARKER_CACHE`; `PALIMPSEST_MARKER_PY` runs it in a separate Python). The text is still pdfium's:
 `marker_blocks` builds lines from the glyphs (stage 2) and gives each to the Marker block holding most of it (the

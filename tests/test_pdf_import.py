@@ -10,6 +10,8 @@ import re
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import pdf_import as P
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import marker_stub  # noqa: F401,E402  (PDFs read with the Marker reader, without Marker)
 
 failed = 0
 
@@ -669,7 +671,8 @@ def figure_pdf(n=6, size=(522, 738)):
 
 
 md, warns = P.convert(figure_pdf())
-check("convert(): image placeholder in, label out, warning given", "![Görsel · s.4](gorsel-4-1)" in md and "LABEL INSIDE" not in md
+check("convert(): image placeholder in (named by its box), label out, warning given",
+      re.search(r"!\[Görsel · s\.4\]\(gorsel-4-100-\d+-300-\d+\)", md) is not None and "LABEL INSIDE" not in md
       and any("1 görsel yer tutucuyla" in w and "2 sözcük" in w for w in warns), (md[-300:], warns))
 
 # ================================================================ round 3: body style, object groups, split paragraphs, flags, seg_meta

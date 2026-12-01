@@ -17,6 +17,8 @@ os.environ["HOME"] = HOME
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 import pdf_import as P
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import marker_stub  # noqa: F401,E402  (PDFs read with the Marker reader, without Marker)
 import review as R
 import pypdfium2 as pdfium
 import pypdfium2.raw as raw
