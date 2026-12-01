@@ -55,7 +55,10 @@ kapatın ve başlatıcının açtığı küçük terminal penceresini kapatın.
 > Bunu yalnızca bir kez yapmanız gerekir.
 
 İlk açılışta ve bir güncelleme yeni kütüphane getirdiğinde başlatıcı gerekli
-kütüphaneleri uygulama klasöründeki `.venv`'e kurar; bu birkaç dakika sürebilir.
+kütüphaneleri uygulama klasöründeki `.venv`'e kurar; bu birkaç dakika sürebilir
+(kurulum yaklaşık 1,4 GB yer tutar). İlk açılışta PDF okuyucusunun modelleri de
+bir kez iner (yaklaşık 150 MB, `~/.palimpsest/models`); internet yoksa uygulama
+yine açılır, PDF içe aktarma internetli bir sonraki açılışta hazır olur.
 
 ---
 
@@ -101,6 +104,15 @@ içindeki `projects/`'ta ise, ilk açılışta otomatik olarak buraya taşınır
 - **Tarayıcı açılmadı** — http://localhost:5001 adresine elle gidin.
 - **"python not found"** — Python kurulu değil ya da PATH'e eklenmemiş;
   python.org'dan yeniden kurup tekrar deneyin.
+
+---
+
+## Lisanslar
+
+PDF okuyucusu [Marker](https://github.com/datalab-to/marker) (kod Apache-2.0);
+modelleri değiştirilmiş AI Pubs Open RAIL-M lisanslıdır: kişisel kullanım ve
+toplam geliri/fonu 5 milyon doların altındaki kuruluşlar için serbesttir (çok
+kullanıcılı bir hizmete dönüşürse yeniden bakılmalı).
 
 ---
 

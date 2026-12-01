@@ -44,4 +44,12 @@ if [ "$WANT" != "$(cat .venv/requirements.sha256 2>/dev/null)" ]; then
     exit 1
   fi
 fi
+# The PDF reader's models (Marker): downloaded once, at the first start after installing, into ~/.palimpsest/models.
+# Without internet the app still opens; PDF import waits for a start with internet.
+if [ ! -f "$HOME/.palimpsest/models/.ready" ]; then
+  echo "İlk açılış: PDF okuyucusunun modelleri iniyor (yaklaşık 150 MB, bir iki dakika; bir kez). / First start: downloading the PDF reader's models (about 150 MB, a minute or two, once)."
+  if ! .venv/bin/python marker_reader.py --models >/dev/null 2>&1; then
+    echo "Modeller inemedi (internet yok mu?). Palimpsest açılıyor; PDF içe aktarma, internete bağlıyken bir sonraki açılışta hazır olur. / Could not download the models (no internet?); the app opens, PDF import will be ready after a start with internet."
+  fi
+fi
 exec .venv/bin/python server.py

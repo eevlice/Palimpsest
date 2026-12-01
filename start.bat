@@ -57,5 +57,13 @@ if not "%WANT%"=="%HAVE%" (
     >".venv\requirements.sha256" echo %WANT%
   )
 )
+REM The PDF reader's models (Marker): downloaded once, at the first start after installing, into
+REM %USERPROFILE%\.palimpsest\models. Without internet the app still opens; PDF import waits for a start with internet.
+REM (Not yet tried on a real Windows machine.)
+if not exist "%USERPROFILE%\.palimpsest\models\.ready" (
+  echo İlk açılış: PDF okuyucusunun modelleri iniyor ^(yaklaşık 150 MB, bir iki dakika; bir kez^). / First start: downloading the PDF reader's models ^(about 150 MB, a minute or two, once^).
+  ".venv\Scripts\python.exe" marker_reader.py --models >NUL 2>&1
+  if errorlevel 1 echo Modeller inemedi ^(internet yok mu?^). Palimpsest açılıyor; PDF içe aktarma, internete bağlıyken bir sonraki açılışta hazır olur. / Could not download the models ^(no internet?^); the app opens, PDF import will be ready after a start with internet.
+)
 ".venv\Scripts\python.exe" server.py
 pause

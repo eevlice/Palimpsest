@@ -7,3 +7,10 @@ cryptography
 pypdfium2
 pdfminer.six
 pypandoc_binary
+# PDF layout reader (Marker) and what it was tested with; its models download once at first start (start.command)
+marker-pdf==2.0.0
+torch==2.14.1
+surya-ocr==0.22.1
+pdftext==0.7.1
+transformers==5.20.2
+six                  # marker-pdf 2.0.0 imports it without declaring it
