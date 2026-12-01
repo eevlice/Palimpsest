@@ -12,7 +12,7 @@ Each stage is a section of `pdf_import.py`; its input and output are written at 
 |---|---|---|---|
 | 1 | Reading (`_page_chars`, `_dedupe`, `_tint_boxes`, `_page_graphics`) | a pdfium page | `Ch` glyph records (top-left origin, effective size, advance box, italic/bold, turned), tinted boxes, images, rules, scan signals |
 | 2 | Lines (`build_lines`, `line_tokens`, `inline_md`, `_mark_refs`, `_prepare_line`) | glyphs of a page | lines: rows by baseline, split at jumps; word spaces inferred; note callouts marked; `md`, `plain`, `refs`, style mix |
-| 3 | Blocks (`build_blocks`) | lines, boxes, images, rules | page dict: blocks (paragraph breaks by gap, indent, list item, style change unless inline), two-column order, figures and ruled tables cut out as items |
+| 3 | Blocks (`marker_blocks`, `_paragraphs`) | lines, boxes, images, rules, Marker's layout | page dict: blocks in Marker's regions and order, paragraphs by the typographic rules (see Marker reader below), figures and ruled tables cut out as items |
 | 4 | Margins (`_Margins`) | all pages | `sil` on running heads/feet, folios, slugs, watermarks; the text block (`text_top`/`text_bot`); covers; tiny tinted panels stop being boxes |
 | 5 | Objects (`find_grids`, `grid_markdown`, `_Objects`) | rules, glyphs; items and roles | tables as markdown or a placeholder; blocks above/inside/below a figure or table become its captions (`altyazı`) |
 | 6 | Roles (`_Styles`, `_Roles`, `_ShapeRoles`, `_Notes`, `_Contents`) | blocks with margins marked | the table of contents set aside first (`içindekiler`); style statistics → heading tiers, body, lists, boxes, front matter, index; shape → epigraph, block quote, verse, attribution; reasons in `flags`, a confidence in `conf`; page-bottom footnotes (`dipnot`); heading levels set by the contents |
@@ -56,7 +56,7 @@ these are fixed values in `_shape_roles`, not thresholds. A deviation no rule na
 `stil-farkli` together with its reasons (`indent`, `indent-right`, `narrow`, `centered`, `right`, `ragged`,
 `italic-block`, `smaller`, `font`, `hanging`).
 
-## Marker reader (the default; `PALIMPSEST_READER=eski` for the old one, this release only)
+## Marker reader
 
 Stage 3 takes its regions from Marker
 (`marker_reader.py`: marker-pdf with OCR and LLM off, cached per PDF under `~/.palimpsest/cache/marker`, or
@@ -464,7 +464,7 @@ word nor a word of the book ("self-esteem" stays, "some-thing" and, in a book th
 - Italic and bold come from font flags and names; subset fonts without either (Characters) lose their emphasis
   marks, though the text stays.
 - Verse with long, even lines can come out as a block quote with its lines joined.
-- Two-column layout is detected per page by side-by-side rows; more than two columns is not handled.
+- Column order comes from Marker; side-by-side rows still raise the two-column warning and review question.
 - Tables are recognised only when ruled; borderless tables stay text (an appendix list in Characters becomes
   short paragraphs and stray headings).
 - The index is looked for in the book's last quarter only.

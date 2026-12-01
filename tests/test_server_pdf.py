@@ -102,8 +102,12 @@ for f in (old, new):
 day = 24 * 3600
 os.utime(old, (os.path.getmtime(old) - day - 60,) * 2)
 os.utime(new, (os.path.getmtime(new) - day + 600,) * 2)
+for pid in ("p_old", "p_new"):                          # figures drawn for their review screens
+    os.makedirs(server.figures_dir(pid), exist_ok=True)
 removed = server.clean_pending()
 check("startup cleanup removes pending PDFs older than 24 hours, keeps newer ones", removed == 1 and not os.path.exists(old) and os.path.exists(new))
+check("startup cleanup removes the old import's figures too, keeps the newer one's",
+      not os.path.exists(server.figures_dir("p_old")) and os.path.isdir(server.figures_dir("p_new")))
 
 import shutil
 shutil.rmtree(HOME, ignore_errors=True)

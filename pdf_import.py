@@ -902,28 +902,6 @@ def two_column_suspect(lines, W):
     return rows >= T["col_min_rows"], rows
 
 
-def _two_column_order(lines, W):
-    """Two columns on a page: read the left column, then the right, between lines that span the gutter (a heading
-    over both columns). The gutter is the x in the middle band of the page crossed by the fewest lines."""
-    cands = [W * (T["gutter_lo"] + 0.01 * k) for k in range(41)]
-    cross = lambda g: sum(1 for l in lines if l["x0"] < g - T["gutter_slack"] and l["x1"] > g + T["gutter_slack"])
-    g = min(cands, key=lambda g: (cross(g), abs(g - W / 2)))
-    out, run = [], []
-
-    def flush():
-        out.extend(sorted((l for l in run if l["x1"] <= g + T["gutter_slack"]), key=lambda l: (round(l["base"]), l["x0"])))
-        out.extend(sorted((l for l in run if l["x1"] > g + T["gutter_slack"]), key=lambda l: (round(l["base"]), l["x0"])))
-        run.clear()
-    for l in sorted(lines, key=lambda l: (round(l["base"]), l["x0"])):
-        if l["x0"] < g - T["gutter_slack"] and l["x1"] > g + T["gutter_slack"]:
-            flush()
-            out.append(l)
-        else:
-            run.append(l)
-    flush()
-    return out
-
-
 def _in_box(l, boxes):
     cx, cy = (l["x0"] + l["x1"]) / 2, (l["top"] + l["bot"]) / 2
     for i, (a, b, c, d) in enumerate(boxes):
@@ -1077,15 +1055,15 @@ def _bullets(lines):
     return {k for k, n in c.items() if n >= 2}
 
 
-def _paragraphs(lines, page_no, ctx, marker=False):
-    """Stage 3's paragraph rules over lines in reading order: a new block at a style change (not an inline run), a
-    change of box, a gap, an overlap, a list item, a first-line indent. With marker=True (the lines of one Marker
-    region) also before a speaker's line in a dialogue and, in hanging-indent entries, at each entry's first line."""
+def _paragraphs(lines, page_no, ctx):
+    """Stage 3's paragraph rules over the lines of one run of Marker regions, in reading order: a new block at a style
+    change (not an inline run), a change of box, a gap, an overlap, a list item, a first-line indent, a speaker's line
+    in a dialogue and, in hanging-indent entries, each entry's first line."""
     margin, pit, right = ctx
     blocks, cur = [], None
 
-    # Marker reader: a list marked with any repeated sign at its lines' starts (•, ▪, 💬, ➢ ...), not only the ones ITEM knows
-    marks = _bullets(lines) if marker else set()
+    # a list marked with any repeated sign at its lines' starts (•, ▪, 💬, ➢ ...), not only the ones ITEM knows
+    marks = _bullets(lines)
     bullet = lambda l: bool(marks) and _lead(l["plain"]) in marks
 
     def new(l):
@@ -1112,19 +1090,19 @@ def _paragraphs(lines, page_no, ctx, marker=False):
     # "New York: Basic Books" going on from a full line in a reference is no turn
     # (in hanging-indent entries an indented line is an entry going on, whatever it reads like)
     ended = lambda a: a is None or terminal(a["plain"]) or a["x1"] < right - T["full_line_em"] * a["size"]
-    hang = _hanging(lines) if marker else None
+    hang = _hanging(lines)
     # (only when paragraphs are seen wrapping from an indented first line back to that edge, twice or more: verse set
     # in never comes back to it)
     starts = collections.Counter(round(l["x0"]) for l in lines)
     run_style = collections.Counter(l["style"] for l in lines).most_common(1)[0][0] if lines else None
-    run_left = min((x for x, n in starts.items() if n >= 2), default=None) if marker else None
+    run_left = min((x for x, n in starts.items() if n >= 2), default=None)
     if run_left is not None and sum(a["x0"] - run_left > T["indent_em"] * a["size"] and abs(l["x0"] - run_left) <= T["indent_same_pt"]
                                     and a["x1"] >= right - T["full_line_em"] * a["size"] for a, l in zip(lines, lines[1:])) < 2:
         run_left = None
-    dialogue = marker and sum(bool(SPEAKER.match(l["plain"]) or SPEAKER_DASH.match(l["plain"])) and ended(a)
+    dialogue = sum(bool(SPEAKER.match(l["plain"]) or SPEAKER_DASH.match(l["plain"])) and ended(a)
                               and (hang is None or l["x0"] - hang <= T["indent_em"] * l["size"])
                               for a, l in zip([None] + lines, lines)) >= 2
-    hanging = hang if marker and not dialogue else None
+    hanging = hang if not dialogue else None
     off = lambda l: l["x0"] - hanging > T["indent_em"] * l["size"]     # off the left edge of hanging entries
     for l in lines:
         if cur is None:
@@ -1133,15 +1111,15 @@ def _paragraphs(lines, page_no, ctx, marker=False):
         a = cur["lines"][-1]
         gap = l["base"] - a["base"]
         # Marker reader: a paragraph's first line set in a display or small-caps font, full and running on, is its lead-in
-        lead_in = (marker and len(cur["lines"]) == 1 and a["x1"] >= right - T["full_line_em"] * a["size"] and not terminal(a["plain"])
+        lead_in = (len(cur["lines"]) == 1 and a["x1"] >= right - T["full_line_em"] * a["size"] and not terminal(a["plain"])
                    and abs(l["x0"] - a["x0"]) <= T["indent_em"] * l["size"])
         restyled = l["style"] != cur["style"] and not (l["box"] == cur["box"] and (inline_run(l, a) or lead_in))
         st = cur["style"] if not restyled else l["style"]
         ref = pit.get(st, pit.get(l["style"], T["default_pitch_em"] * l["size"]))
         mg = margin.get((st, l["box"] is not None), margin[(l["style"], l["box"] is not None)])
-        if marker and "rleft" in l:
+        if "rleft" in l:
             mg = l["rleft"]                             # the left edge of its own Marker block (an extract set in)
-        elif marker and run_left is not None and l["style"] == run_style:
+        elif run_left is not None and l["style"] == run_style:
             mg = min(mg, run_left)                      # first lines can outnumber the rest (a page of short dialogue)
         if (hanging is not None and off(l) and l["box"] == cur["box"] and not ITEM.match(l["plain"]) and not NUM.match(l["plain"])
                 and not bullet(l) and abs(l["size"] - a["size"]) <= T["inline_size_pt"]):
@@ -1150,17 +1128,17 @@ def _paragraphs(lines, page_no, ctx, marker=False):
             brk = True
         elif gap > T["para_gap"] * ref or (gap < T["overlap_em"] * l["size"] and l["x0"] < a["x1"]):
             brk = True
-        elif ITEM.match(l["plain"]) and len(l["plain"].strip()) > T["item_min_chars"] and not (marker and YEAR.match(l["plain"])):
+        elif ITEM.match(l["plain"]) and len(l["plain"].strip()) > T["item_min_chars"] and not YEAR.match(l["plain"]):
             brk = True
         elif bullet(l):
             brk = True                                  # the next item of a list
-        elif (marker and bullet(cur["lines"][0]) and abs(l["x0"] - cur["lines"][0]["x0"]) <= T["list_slack"]
-              and len(cur["lines"]) == 1 or marker and bullet(cur["lines"][0]) and len(cur["lines"]) > 1
+        elif (bullet(cur["lines"][0]) and abs(l["x0"] - cur["lines"][0]["x0"]) <= T["list_slack"]
+              and len(cur["lines"]) == 1 or bullet(cur["lines"][0]) and len(cur["lines"]) > 1
               and l["x0"] < cur["lines"][1]["x0"] - T["list_slack"]):
             brk = True                                  # back at the sign's edge: the list is over
-        elif marker and "rleft" in l and terminal(a["plain"]) and a["x1"] < l["rright"] - T["full_line_em"] * a["size"]:
+        elif "rleft" in l and terminal(a["plain"]) and a["x1"] < l["rright"] - T["full_line_em"] * a["size"]:
             brk = True                                  # prose set without indents: a short line closing its sentence ends it
-        elif marker and turn(l["plain"], dialogue):
+        elif turn(l["plain"], dialogue):
             brk = True                                  # a line of dialogue opens with its speaker's name
         elif hanging is not None:
             # entries set with a hanging indent (a bibliography, notes): an indented line goes on with its entry, a
@@ -1183,24 +1161,6 @@ def _paragraphs(lines, page_no, ctx, marker=False):
     for b in blocks:
         b["entry"] = hanging is not None                # an entry of a notes list or a bibliography
     return blocks
-
-
-def build_blocks(page_no, W, H, chars, boxes, orn_fonts=frozenset(), images=(), hl=(), vl=()):
-    chars, src_chars, orn_chars, rotated = _page_text(W, H, chars, orn_fonts)
-    chars, items, fig_words, fig_text = _figures(page_no, chars, images, orn_fonts)
-    chars, tables = _tables(page_no, chars, hl, vl)
-    items += tables
-    lines = build_lines(chars, page_no, orn_fonts)
-    for l in lines:
-        _prepare_line(l)
-        l["box"] = _in_box(l, boxes)
-    if two_column_suspect([l for l in lines if l["size"] < T["col_max_size"]], W)[0]:
-        lines = _two_column_order(lines, W)
-    blocks = _paragraphs(lines, page_no, _paragraph_ctx(lines, W))
-    for b in blocks:
-        _finish_block(b)
-    return dict(p=page_no, W=W, H=H, blocks=blocks, boxes=boxes, rotated=rotated, items=items, fig_words=fig_words,
-                fig_text=fig_text, src_chars=src_chars, orn_chars=orn_chars)
 
 
 # Marker's block types (marker_reader): pictures, tables, and the rest, which hold text
@@ -1260,7 +1220,7 @@ def _top_down(blocks):
 
 
 def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage):
-    """Stage 3 with Marker's layout (PALIMPSEST_READER=marker): the blocks, their order and the figures come from
+    """Stage 3 with Marker's layout: the blocks, their order and the figures come from
     Marker (mpage: marker_reader's page), the text from pdfium's glyphs. Lines are built from the glyphs as always
     (stage 2) and each goes to the Marker block holding most of it; a line no block holds ("orphan") becomes a block
     of its own at its place, so no text is lost. Ruled tables are found as before; a table Marker sees without rules is
@@ -1379,7 +1339,7 @@ def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage)
 
     def flush():
         if run:
-            for b in _paragraphs([l for r in run for l in r["lines"]], page_no, ctx, marker=True):
+            for b in _paragraphs([l for r in run for l in r["lines"]], page_no, ctx):
                 blocks.append(block(b["lines"], collections.Counter(l["mk"] for l in b["lines"]).most_common(1)[0][0]))
                 blocks[-1]["list"] = b["list"]
                 if b["entry"]:
@@ -1559,7 +1519,7 @@ class _Margins:
 
 # ====================================================================================================================
 # 5. OBJECTS (figures, tables, groups)
-#   in:  rules and glyphs of a page (grids, called by build_blocks); items + roles (groups)
+#   in:  rules and glyphs of a page (grids, called by marker_blocks); items + roles (groups)
 #   out: table items with markdown or a placeholder; blocks around an object -> role 'altyazı'
 # ====================================================================================================================
 
@@ -1970,15 +1930,15 @@ class _Roles:
                 txt = b["text"]
                 if r not in ("sil", "ön sayfa"):
                     if r == "şiir/epigraf":
-                        if len(b["lines"]) == 1 and b["nwords"] <= T["poem_one_line_words"] and (not self.marker or b.get("mk") == "SectionHeader"):
+                        if len(b["lines"]) == 1 and b["nwords"] <= T["poem_one_line_words"] and b.get("mk") == "SectionHeader":
                             r = self._heading_for(b) or "gövde"     # (Marker reader: a line of a dialogue or a poem alone is no heading)
                         else:
                             r = "epigraf" if len(b["lines"]) <= T["epigraph_lines"] else "şiir"
                     if r != "kutu-başlık" and DASH.match(txt) and len(b["lines"]) <= T["attrib_lines"] and prev in ("şiir", "epigraf"):
                         r = "atıf"
-                    if NUM.match(b["lines"][0]["plain"]) and r in ("gövde", "liste") and not (self.marker and YEAR.match(b["lines"][0]["plain"])):
+                    if NUM.match(b["lines"][0]["plain"]) and r in ("gövde", "liste") and not YEAR.match(b["lines"][0]["plain"]):
                         r = "liste"
-                    if self.marker and b.get("list") and _lead(b["lines"][0]["plain"]) and b["box"] is None and r in ("gövde", "şiir", "epigraf", "alıntı"):
+                    if b.get("list") and _lead(b["lines"][0]["plain"]) and b["box"] is None and r in ("gövde", "şiir", "epigraf", "alıntı"):
                         r = "liste"
                     if b["box"] is not None and r == "gövde":
                         r = "kutu"
@@ -2172,15 +2132,14 @@ class _ShapeRoles:
         # Marker reader: Marker sets no quote apart from running text, and a hanging or slight indent alone was the
         # old reader's error on notes and references; an epigraph or a quote needs strong typographic evidence: a line
         # of dialogue (its speaker's name, among others), or a layout set apart together with another style
-        marker = self.marker
         # (a label in capitals, "MYTH:", "NOTE:", is no speaker)
         said = lambda t: (SPEAKER.match(t) or SPEAKER_DASH.match(t)) and not re.match(r"[*_]*[A-Z]{3,}\b", t)
-        talk = {id(b) for k, (p, b) in enumerate(flow) if marker and said(b["text"]) and any(
+        talk = {id(b) for k, (p, b) in enumerate(flow) if said(b["text"]) and any(
             said(flow[j][1]["text"]) for j in (k - 1, k + 1) if 0 <= j < len(flow))}
 
         def strong(b):
             why = set(b.get("why") or ())
-            return (not marker or id(b) in talk and bool(why)
+            return (id(b) in talk and bool(why)
                     or {"indent", "indent-right"} <= why and not re.search(r"[;,]\s*(?:and|or)?\s*$", b["text"])   # set in from both
                                                                     # margins: an extract (a list item ends with ";" or "; and")
                     or bool(why & {"indent", "indent-right", "narrow", "centered"}) and (bool(b.get("font_dev")) or bool(why & {"smaller", "italic-block"})))
@@ -2190,14 +2149,13 @@ class _ShapeRoles:
         # Marker reader: an entry of a notes list or a bibliography is never a heading; a short line Marker reads as a
         # section header, set in the body's font (underlined, spaced: nothing the style tells), not closing a sentence,
         # is one
-        if marker:
-            for p, b in flow:
-                if (b.get("mk") == "SectionHeader" and b["role"] == "gövde" and not b.get("entry") and len(b["lines"]) <= 2
-                        and b["nwords"] <= T["head_words"] and not terminal(b["text"]) and p["p"] not in front):
-                    b["role"], b["conf"], b["why"] = self._heading_for(b) or "alt başlık 1", 0.6, []
-            for p, b in flow:
-                if b.get("entry") and b["role"] in HEAD:
-                    b["role"], b["conf"] = ("liste" if NUM.match(b["text"]) or re.match(r"\d{1,3}\s", b["text"]) else "gövde"), None
+        for p, b in flow:
+            if (b.get("mk") == "SectionHeader" and b["role"] == "gövde" and not b.get("entry") and len(b["lines"]) <= 2
+                    and b["nwords"] <= T["head_words"] and not terminal(b["text"]) and p["p"] not in front):
+                b["role"], b["conf"], b["why"] = self._heading_for(b) or "alt başlık 1", 0.6, []
+        for p, b in flow:
+            if b.get("entry") and b["role"] in HEAD:
+                b["role"], b["conf"] = ("liste" if NUM.match(b["text"]) or re.match(r"\d{1,3}\s", b["text"]) else "gövde"), None
         # epigraphs first: right after a heading of the top two levels (a sub-section's own title starts none), a run
         # of at most four short set-apart blocks (60 words each, 150 in all), an attribution possibly among them, and
         # then the body resumes with a normal paragraph or a sub-heading
@@ -2729,18 +2687,17 @@ class _Front:
                 if b["role"] == "ön sayfa" and len(key(b["text"])) >= 4:
                     seen[key(b["text"])].add((p["p"], b["size"] >= T["title_page_size"] * self.bsize))
         titles = {k for k, v in seen.items() if len({pg for pg, _ in v}) >= 2 and any(big for _, big in v)}
-        if self.marker:
-            # Marker reader: a colophon set in body type is no front matter by style; a front page (up to the contents,
-            # else up to the first chapter) carrying © or an ISBN is one whatever its type
-            toc = getattr(self, "toc", None)
-            first = (max(_front(self.NP), max(toc["pages"])) + 1 if toc else
-                     next((p["p"] for p in self.pages if any(b["role"] in ("kısım", "bölüm") for b in p["blocks"])), self.NP + 1))
-            for p in self.pages[:first - 1]:
-                text = " ".join(b["text"] for b in p["blocks"] if b["role"] != "sil")
-                if "©" in text or re.search(r"\bI\s?S\s?B\s?N\b", text, re.I):
-                    for b in p["blocks"]:
-                        if b["role"] != "sil":
-                            b["role"], b["flags"], b["conf"] = "ön sayfa", [], None
+        # a colophon set in body type is no front matter by style; a front page (up to the contents, else up to the
+        # first chapter) carrying © or an ISBN is one whatever its type
+        toc = getattr(self, "toc", None)
+        first = (max(_front(self.NP), max(toc["pages"])) + 1 if toc else
+                 next((p["p"] for p in self.pages if any(b["role"] in ("kısım", "bölüm") for b in p["blocks"])), self.NP + 1))
+        for p in self.pages[:first - 1]:
+            text = " ".join(b["text"] for b in p["blocks"] if b["role"] != "sil")
+            if "©" in text or re.search(r"\bI\s?S\s?B\s?N\b", text, re.I):
+                for b in p["blocks"]:
+                    if b["role"] != "sil":
+                        b["role"], b["flags"], b["conf"] = "ön sayfa", [], None
         for p in self.pages:
             front = [b for b in p["blocks"] if b["role"] == "ön sayfa"]
             if not front or p["cover"]:
@@ -2876,7 +2833,7 @@ def dialogue_lines(texts, hy, stats, amb=None):
 
 # ====================================================================================================================
 # THE DOCUMENT: stages 4-7 in order
-#   in:  page dicts from build_blocks
+#   in:  page dicts from marker_blocks
 #   out: the same pages, every block with its role; Doc keeps the book-level findings
 # ====================================================================================================================
 
@@ -2887,7 +2844,6 @@ class Doc(_Margins, _Objects, _Styles, _Roles, _ShapeRoles, _Notes, _Contents, _
     def __init__(self, pages):
         self.pages = pages
         self.NP = len(pages)
-        self.marker = any("mk" in p for p in pages)       # read with Marker's layout
         widths = [p["W"] for p in pages]
         self.W0 = statistics.median(widths) if widths else 0
         # 4. margins: text block, running heads/feet, folios, slugs, watermarks; box and two-column checks
@@ -3567,9 +3523,8 @@ def build_markdown(doc, first_idx, last_idx):
         m = _meta_of(page=p, box=(it["x0"], it["top"], it["x1"], it["bot"]))
         if it["kind"] == "image":
             stats["images"] += 1
-            # (Marker reader: the name carries the picture's box, the app draws the file from the PDF)
-            name = (f"gorsel-{p}-" + "-".join(str(round(v)) for v in (it["x0"], it["top"], it["x1"], it["bot"]))
-                    if doc.marker else f"gorsel-{p}-{it['n']}")
+            # (the name carries the picture's box: the app draws the file from the PDF)
+            name = f"gorsel-{p}-" + "-".join(str(round(v)) for v in (it["x0"], it["top"], it["x1"], it["bot"]))
             md.append(("raw", f"![Görsel · s.{p}]({name})", m))
         elif it["complex"]:
             stats["tables_complex"] += 1
@@ -3683,9 +3638,9 @@ def build_markdown(doc, first_idx, last_idx):
                 stats["role_" + ROLE_TYPE[role]] += 1
             texts = [(l["md_nobold"] if role in HEAD else l["md"]).strip() for l in ls]
             box_here = b["box"] is not None
-            if role in ("gövde", "kutu") or doc.marker and role == "liste":
+            if role in ("gövde", "kutu", "liste"):
                 text = join_lines(texts, lex, stats, amb)
-                if role == "liste":                         # (Marker reader: an item or a note may go on overleaf)
+                if role == "liste":     # the number first, outside any emphasis: "**1. Lead-in.** text" -> "1. **Lead-in.** text"
                     m = re.match(r"\s*(\**)(\d+\.)\s*(.*)", text, re.S)
                     if m:
                         mk, num, rest = m.groups()
@@ -3703,10 +3658,10 @@ def build_markdown(doc, first_idx, last_idx):
                 # included), same box, no closing punctuation, lowercase start. With a figure or table in between
                 # (pending), the continuation may start with a capital ("... Even among" / "CEOs, the top ...").
                 # A heading demoted to the paragraph going on (cont) joins whatever its font.
-                fam = (lambda st: (re.sub(r"^[A-Z]{6}\+", "", fam_of(st)[0]), fam_of(st)[1])) if doc.marker else fam_of   # (one font embedded twice)
+                fam = lambda st: (re.sub(r"^[A-Z]{6}\+", "", fam_of(st)[0]), fam_of(st)[1])      # (one font embedded twice)
                 if (cur and not b.get("nojoin") and cur["page"] <= p["p"] and (fam(cur["style"]) == fam(b["style"]) or b.get("cont"))
                         and cur["box"] == box_here and not terminal(cur["text"])
-                        and (re.match(r"[*_“‘\"(\[]*[a-z]" if doc.marker else r"[*_]*[a-z]", text) or pending or b.get("cont"))):
+                        and (re.match(r"[*_“‘\"(\[]*[a-z]", text) or pending or b.get("cont"))):
                     prev_text = cur["text"]
                     j = join_hyphen(cur["text"], text, doc.hyphen_real, stats, mark="-", amb=amb)
                     cur["text"] = j if j is not None else cur["text"] + " " + text
@@ -3769,15 +3724,6 @@ def build_markdown(doc, first_idx, last_idx):
                     md.append(("quote", text, _meta_of(b)))
             elif role == "altyazı":                          # the user's: a caption standing on its own
                 md.append(("raw", CAPTION_OPEN + "\n" + join_lines(texts, lex, stats, amb) + "\n" + CAPTION_CLOSE, _meta_of(b)))
-            elif role == "liste":
-                t = join_lines(texts, lex, stats, amb)
-                # the number goes first, outside any emphasis: "**1. Lead-in.** text" -> "1. **Lead-in.** text"
-                m = re.match(r"\s*(\**)(\d+\.)\s*(.*)", t, re.S)
-                if m:
-                    mk, num, rest = m.groups()
-                    rest = rest[len(mk):].lstrip() if mk and rest.startswith(mk) else mk + rest
-                    t = num + " " + rest
-                md.append(("raw", t, _meta_of(b)))
             else:
                 md.append(("raw", join_lines(texts, lex, stats, amb), _meta_of(b)))
         for it in items:
@@ -3922,22 +3868,17 @@ def analyse(pdf_bytes, first_page=None, last_page=None):
                              "önce OCR ile metin katmanı eklenmeli.")
     orn = frozenset(f for f, c in font_count.items() if c < T["ornament_glyphs"] and ORNAMENT_FONT.search(f))
     tint = {i + 1: rp[3] for i, rp in enumerate(raw_pages)}
+    # the layout: Marker's blocks, types and order (marker_reader, a process of its own); the text stays pdfium's
+    import marker_reader
+    try:
+        mk = marker_reader.layout(pdf_bytes)["pages"]
+    except marker_reader.MarkerError as e:
+        raise PdfImportError(str(e))
+    if len(mk) != n:
+        raise PdfImportError(f"Marker {len(mk)} sayfa okudu, PDF'te {n} sayfa var.")
     pages = []
-    reader = os.environ.get("PALIMPSEST_READER", "marker")      # (the old reader stays one release: =eski)
-    mk = None
-    if reader == "marker":
-        import marker_reader
-        try:
-            mk = marker_reader.layout(pdf_bytes)["pages"]
-        except marker_reader.MarkerError as e:
-            raise PdfImportError(str(e))
-        if len(mk) != n:
-            raise PdfImportError(f"Marker {len(mk)} sayfa okudu, PDF'te {n} sayfa var.")
     for i, (W, H, chars, boxes, gfx) in enumerate(raw_pages):
-        if mk is None:
-            pages.append(build_blocks(i + 1, W, H, chars, boxes, orn, gfx["images"], gfx["hl"], gfx["vl"]))
-        else:
-            pages.append(marker_blocks(i + 1, W, H, chars, boxes, orn, gfx["images"], gfx["hl"], gfx["vl"], mk[i]))
+        pages.append(marker_blocks(i + 1, W, H, chars, boxes, orn, gfx["images"], gfx["hl"], gfx["vl"], mk[i]))
     raw_pages = None
     d = Doc(pages)
     info = doc.get_metadata_dict()
@@ -3955,7 +3896,7 @@ def analyse(pdf_bytes, first_page=None, last_page=None):
             b["bid"] = f"{pg['p']}.{k}"            # stable through renders: the review screen's decisions name blocks
     d.toc_ids()
     return dict(doc=d, first=first, last=last,
-                ctx=dict(reader=reader, signals=signals, ocr=ocr, sel_ocr=sel_ocr, miner=sorted(miner), retry=sorted(retry),
+                ctx=dict(signals=signals, ocr=ocr, sel_ocr=sel_ocr, miner=sorted(miner), retry=sorted(retry),
                          no_miner=no_miner, textless=textless, producer=producer, tint=tint, orn=orn, outline=outline))
 
 

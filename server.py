@@ -60,7 +60,7 @@ if os.path.isdir(_OLD_PROJECTS_DIR) and not os.listdir(PROJECTS_DIR):
 
 def clean_pending(max_age_hours=24):
     """Imports whose review screens were abandoned: projects/_pending/* (the PDF, the analysis, the questions and
-    answers) older than a day. Returns the count of files removed."""
+    answers) older than a day, and the figures drawn for them. Returns the count of files removed."""
     d = os.path.join(PROJECTS_DIR, "_pending")
     if not os.path.isdir(d):
         return 0
@@ -70,6 +70,10 @@ def clean_pending(max_age_hours=24):
         if name.endswith((".pdf", ".state.pkl.gz", ".review.json")) and os.path.isfile(path) and os.path.getmtime(path) < cutoff:
             os.remove(path)
             n += 1
+            # the figures drawn for its review screen, unless the import became a project after all
+            safe = name[:-len(".pdf")] if name.endswith(".pdf") else None
+            if safe and not os.path.exists(os.path.join(PROJECTS_DIR, safe + ".json")):
+                shutil.rmtree(os.path.join(PROJECTS_DIR, safe + ".gorseller"), ignore_errors=True)
     return n
 
 
