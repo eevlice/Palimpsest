@@ -78,6 +78,30 @@ check("footnotes become Word footnotes", "Bu bir dipnottur." in notes)
 styles = {s.name for s in d.styles}
 check("reference.docx carries the contract styles", {"Heading 1", "Heading 2", "Heading 3", "Body Text", "First Paragraph", "Caption"} <= styles)
 
+# ---------------------------------------------------------------- figures: drawn from the PDF, kept with the project
+r = c.get("/figure?project=p_img&name=gorsel-2-30-40-130-90")
+w, h = struct.unpack(">II", r.data[16:24])
+check("figure: the box of the page as a PNG, three times the PDF size",
+      r.status_code == 200 and r.mimetype == "image/png" and (w, h) == (300, 150), (r.status_code, w, h))
+check("figure: kept as a file in the project's figures folder",
+      os.path.exists(os.path.join(server.figures_dir("p_img"), "gorsel-2-30-40-130-90.png")))
+check("figure: an old-style name, a page that does not exist, no PDF: 404",
+      c.get("/figure?project=p_img&name=gorsel-2-1").status_code == 404
+      and c.get("/figure?project=p_img&name=gorsel-9-30-40-130-90").status_code == 404
+      and c.get("/figure?project=nope&name=gorsel-1-30-40-130-90").status_code == 404)
+md2 = "Bir paragraf.\n\n![Görsel · s.2](gorsel-2-30-40-130-90)\n\n![Tablo · s.2](tablo-2-1)"
+r = c.post("/export_docx", json={"mode": "word", "name": "gorsel", "markdown": md2, "project": "p_img"})
+z = zipfile.ZipFile(io.BytesIO(r.data))
+d = docx.Document(io.BytesIO(r.data))
+check("Word export: a figure of the project is embedded, a table placeholder stays text",
+      any(n.startswith("word/media/") for n in z.namelist()) and "[Tablo · s.2]" in [p.text for p in d.paragraphs]
+      and "[Görsel · s.2]" not in [p.text for p in d.paragraphs], (z.namelist(), [p.text for p in d.paragraphs]))
+open(server.project_path("p_img"), "w").write('{"id": "p_img", "name": "Sentetik"}')
+r = c.post("/delete", json={"id": "p_img"})
+check("delete: the figures folder goes to the trash with its project and PDF",
+      r.status_code == 200 and not os.path.isdir(server.figures_dir("p_img"))
+      and os.path.isdir(os.path.join(server.PROJECTS_DIR, "_trash", os.path.basename(server.figures_dir("p_img")))))
+
 # ---------------------------------------------------------------- Word: the two-column review copy
 rows = [{"src": "# Chapter", "tgt": "# Bölüm"}, {"src": "A line with *one* note[^1].", "tgt": "Bir *not*[^1] satırı."},
         {"src": "![Görsel · s.4](gorsel-4-1)", "tgt": "![Görsel · s.4](gorsel-4-1)"},

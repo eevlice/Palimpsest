@@ -458,6 +458,10 @@ def delete_project():
     os.replace(p, os.path.join(trash, os.path.basename(p)))
     if os.path.exists(pdf_path(pid)):                    # the PDF goes with its project
         os.replace(pdf_path(pid), os.path.join(trash, os.path.basename(pdf_path(pid))))
+    if os.path.isdir(figures_dir(pid)):                  # and its figure files
+        dest = os.path.join(trash, os.path.basename(figures_dir(pid)))
+        shutil.rmtree(dest, ignore_errors=True)
+        os.replace(figures_dir(pid), dest)
     return jsonify({"ok": True})
 
 
@@ -495,14 +499,66 @@ def page_image():
     return send_file(io.BytesIO(png), mimetype="image/png", max_age=3600)
 
 
-PLACEHOLDER_LINE = re.compile(r"^!\[([^\]\r\n]*)\]\([^)\s]+\)$", re.M)
+PLACEHOLDER_LINE = re.compile(r"^!\[([^\]\r\n]*)\]\(([^)\s]+)\)$", re.M)
+# a figure the importer found, its box in the name: gorsel-<page>-<x0>-<top>-<x1>-<bottom> (PDF points, top-left)
+FIGURE = re.compile(r"gorsel-(\d+)-(\d+)-(\d+)-(\d+)-(\d+)")
+FIGURE_SCALE = 3                                        # 216 dpi: sharp in Word at the page's own size
 
 
-def docx_markdown(md):
-    """The app's markdown as Pandoc should read it: a figure/table/index placeholder stays visible text
-    ("[Görsel · s.17]") instead of an image Pandoc would try to load. A book with parts ("# Part One {.kisim}")
+def figures_dir(pid):
+    safe = re.sub(r"[^a-zA-Z0-9_-]", "_", pid)[:80]
+    return os.path.join(PROJECTS_DIR, safe + ".gorseller")
+
+
+def figure_file(pid, name):
+    """The figure's PNG in the project's figures folder, drawn from the project's PDF copy the first time it is asked
+    for (a pending review's PDF too). None when the name is no figure or there is no PDF."""
+    m = FIGURE.fullmatch(name or "")
+    if not m or not pid:
+        return None
+    out = os.path.join(figures_dir(pid), name + ".png")
+    if os.path.exists(out):
+        return out
+    path = pdf_path(pid) if os.path.exists(pdf_path(pid)) else pdf_path(pid, True)
+    if not os.path.exists(path):
+        return None
+    import pypdfium2 as pdfium
+    page, x0, top, x1, bot = (int(v) for v in m.groups())
+    doc = pdfium.PdfDocument(path)
+    if not 1 <= page <= len(doc) or x1 <= x0 or bot <= top:
+        return None
+    p = doc[page - 1]
+    W, H = p.get_width(), p.get_height()
+    crop = (max(0, x0), max(0, H - bot), max(0, W - x1), max(0, top))     # left, bottom, right, top margins cut away
+    bm = p.render(scale=FIGURE_SCALE, crop=crop, rev_byteorder=True)
+    os.makedirs(figures_dir(pid), exist_ok=True)
+    with open(out + ".tmp", "wb") as f:
+        f.write(_png(bm.width, bm.height, bm.buffer, bm.stride, 4 if bm.mode in ("RGBA", "RGBX") else 3))
+    os.replace(out + ".tmp", out)
+    return out
+
+
+@app.route("/figure")
+def figure():
+    """A figure of a project, as a PNG file kept in the project's figures folder (drawn once from its PDF)."""
+    try:
+        f = figure_file(request.args.get("project", ""), request.args.get("name", ""))
+    except ImportError:
+        return jsonify({"error": missing_library("Görseller", "pypdfium2")}), 400
+    if not f:
+        return jsonify({"error": "Görsel bulunamadı (PDF kopyası yok ya da ad geçersiz)."}), 404
+    return send_file(f, mimetype="image/png", max_age=3600)
+
+
+def docx_markdown(md, pid=None):
+    """The app's markdown as Pandoc should read it: a figure the importer drew from the PDF is embedded (its file in
+    the project's figures folder); any other placeholder (a complex table, the index) stays visible text
+    ("[Tablo · s.17]") instead of an image Pandoc would try to load. A book with parts ("# Part One {.kisim}")
     gets a Word level for them: parts Heading 1, chapters Heading 2, every other heading one level down."""
-    md = PLACEHOLDER_LINE.sub(lambda m: "\\[" + m.group(1) + "\\]", md)
+    def place(m):
+        f = figure_file(pid, m.group(2)) if pid else None
+        return f"![](<{f}>)" if f else "\\[" + m.group(1) + "\\]"
+    md = PLACEHOLDER_LINE.sub(place, md)
     if not re.search(r"(?m)^#[ \t].*\{\.kisim\}[ \t]*$", md):
         return md
     return re.sub(r"(?m)^(#{1,5})([ \t].*)$", lambda m: m.group(0) if re.search(r"\{\.kisim\}[ \t]*$", m.group(2))
@@ -613,7 +669,7 @@ def export_docx():
             return jsonify({"error": missing_library("Word dışa aktarma", "pypandoc_binary")}), 400
         with tempfile.TemporaryDirectory() as tmp:
             out = os.path.join(tmp, "out.docx")
-            pypandoc.convert_text(docx_markdown(d.get("markdown") or ""), "docx", format="markdown",
+            pypandoc.convert_text(docx_markdown(d.get("markdown") or "", d.get("project")), "docx", format="markdown",
                                   outputfile=out, extra_args=["--reference-doc=" + ref])
             data = open(out, "rb").read()
     return send_file(io.BytesIO(data), as_attachment=True, download_name=name + ".docx",

@@ -86,7 +86,11 @@ smallest, where boxes overlap). Marker gives the regions, our typographic rules 
   - a paragraph's first line in a display font, full and running on, stays with the paragraph.
 - Headings, page heads and feet, captions, contents keep Marker's block, split at a style change or a list item. A
   table Marker sees without rules stays text, one block per row; ruled tables are found as before.
-- Pictures are Marker's (vector diagrams too) plus pdfium images Marker missed; lettering inside goes as before.
+- Pictures are Marker's (vector diagrams too) plus pdfium images Marker missed; pieces touching or a few points apart
+  (`fig_merge_gap`) with no other text between them are one picture, a piece too small alone is none. The lettering
+  inside a picture is the figure's: never a segment, never translated. The placeholder names the box
+  (`![Görsel · s.98](gorsel-98-51-170-318-431)`, PDF points); the app draws the file from the project's PDF into
+  `<id>.gorseller/` the first time it is shown, the editor shows it, the Word export embeds it.
 - A paragraph made only of lines no Marker block held is an orphan (asked on the review screen, grouped per stretch).
 - Blocks and lines carry Marker's type in `mk`. A `PageHeader`/`PageFooter` line in the margin goes, unless it starts
   with a callout's number on its page (a footnote).
@@ -440,6 +444,7 @@ first version of the importer; later rounds are the karne rounds, with the test 
 | `toc_level_share` | 0.6 | a contents level maps to the heading role most (this share) of its matched entries have | contents round |
 | `toc_entry_words` | 25 | a block that is a contents entry not set as a heading has at most this many words | contents round |
 | `hanging_wrap_share` | 0.6 | Marker reader: hanging-indent entries: this share of the indented runs follow a full line (an entry wrapping; notes with an indented first line follow a short one) | marker A2 |
+| `fig_merge_gap` | 12 | Marker reader: picture boxes this close (pt) are pieces of one figure | marker B |
 | `mk_line_share` | 0.5 | Marker reader: a line goes to the Marker block holding at least this share of its box; else it is an orphan | marker A |
 
 ## Line-end hyphens

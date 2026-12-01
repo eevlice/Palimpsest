@@ -287,6 +287,7 @@ THRESHOLDS = {
     "q_attr_words": 15,           # a line under a quote, an epigraph or praise text read as its attribution has at most this many words - grouping round
     "q_short_words": 12,          # ...and short lines (at most this many words) of one style anywhere in the book are one question - grouping round
     "hanging_wrap_share": 0.6,    # Marker reader: hanging-indent entries: this share of the indented runs follow a full line (an entry wrapping) - marker A2
+    "fig_merge_gap": 12,          # Marker reader: picture boxes this close (pt) are pieces of one figure - marker B
     "mk_line_share": 0.5,         # Marker reader: a line goes to the Marker block holding at least this share of its box; else it is an orphan - marker A
 }
 
@@ -1216,6 +1217,33 @@ def _overlap(l, bb):
     return w * h / area
 
 
+def _merge_pictures(pics, chars):
+    """Marker reader: the pieces of one vector diagram (boxes touching or a few points apart) are one picture, when
+    no text but their own lettering lies between them; a piece too small to be a picture alone stays out"""
+    g = T["fig_merge_gap"]
+    near = lambda a, b: a[0] - g <= b[2] and b[0] - g <= a[2] and a[1] - g <= b[3] and b[1] - g <= a[3]
+    boxes = [tuple(p) for p in pics]
+    merged = True
+    while merged:
+        merged = False
+        for i in range(len(boxes)):
+            for j in range(i + 1, len(boxes)):
+                a, b = boxes[i], boxes[j]
+                if not near(a, b):
+                    continue
+                u = (min(a[0], b[0]), min(a[1], b[1]), max(a[2], b[2]), max(a[3], b[3]))
+                # text in the union but in neither piece (a paragraph between two figures) keeps them apart
+                if any(c.ch.strip() and _inside(c, u) and not _inside(c, a) and not _inside(c, b) for c in chars):
+                    continue
+                boxes[i] = u
+                del boxes[j]
+                merged = True
+                break
+            if merged:
+                break
+    return [b for b in boxes if b[2] - b[0] >= T["image_min_side"] and b[3] - b[1] >= T["image_min_side"]]
+
+
 def _top_down(blocks):
     """Marker's reading order, except that a block wholly above another in its column comes first (Marker can put a
     chapter opener's heading after the text under it, or a page foot first). A stable topological order: the next
@@ -1246,8 +1274,9 @@ def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage)
     pics = [b["bbox"] for b in mbs if b["t"] in MK_PICTURE and (b["bbox"][2] - b["bbox"][0]) * (b["bbox"][3] - b["bbox"][1]) < full]
     area = lambda r: max(0.0, r[2] - r[0]) * max(0.0, r[3] - r[1])
     inter = lambda a, b: area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
-    marker_pics = list(pics)
     pics += [im for im in images if not any(inter(im, p) > 0.5 * area(im) for p in pics)]
+    pics = _merge_pictures(pics, chars)
+    marker_pics = list(pics)
     chars, items, fig_words, fig_text = _figures(page_no, chars, pics, orn_fonts, free=marker_pics)
     chars, tables = _tables(page_no, chars, hl, vl)
     items += tables
@@ -3532,7 +3561,10 @@ def build_markdown(doc, first_idx, last_idx):
         m = _meta_of(page=p, box=(it["x0"], it["top"], it["x1"], it["bot"]))
         if it["kind"] == "image":
             stats["images"] += 1
-            md.append(("raw", f"![Görsel · s.{p}](gorsel-{p}-{it['n']})", m))
+            # (Marker reader: the name carries the picture's box, the app draws the file from the PDF)
+            name = (f"gorsel-{p}-" + "-".join(str(round(v)) for v in (it["x0"], it["top"], it["x1"], it["bot"]))
+                    if doc.marker else f"gorsel-{p}-{it['n']}")
+            md.append(("raw", f"![Görsel · s.{p}]({name})", m))
         elif it["complex"]:
             stats["tables_complex"] += 1
             stats["table_words_out"] += it["words"]

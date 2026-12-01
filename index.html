@@ -291,6 +291,8 @@
   .export-menu button:hover{color:var(--pencil);}
   .img-line{grid-column:1 / -1;font-family:'Spline Sans Mono',monospace;font-size:11px;letter-spacing:.06em;
     text-transform:uppercase;color:var(--ink-soft);}
+  .seg.img img.fig{grid-column:1 / -1;display:block;max-width:min(100%,520px);max-height:360px;margin:8px 0 2px;
+    border:1px solid var(--rule);background:#fff;}
   .fn-ref{font-family:'Spline Sans Mono',monospace;font-size:.62em;color:var(--pencil);
     vertical-align:super;line-height:0;margin:0 1px;}
   .seg-warn{grid-column:1 / -1;font-family:'Spline Sans Mono',monospace;font-size:11px;
@@ -589,6 +591,7 @@
   .ck-seg .fn{font-size:14px;color:var(--ck-soft);}
   .ck-seg .fn b{font-family:'Sofia Sans Condensed',sans-serif;font-weight:600;margin-right:6px;}
   .ck-seg .ph{font:400 14px 'Sofia Sans Condensed',sans-serif;color:var(--ck-soft);border:1px dashed var(--ck-rule);padding:6px 10px;}
+  .ck-seg img.fig{display:block;max-width:100%;max-height:320px;margin-top:6px;}
   .ck-seg sup{font-size:13px;color:var(--ck-hi);}
   .ck-more{position:absolute;top:0;right:-30px;width:24px;height:24px;border:none;background:none;color:var(--ck-soft);
     font:600 18px/1 'Sofia Sans Condensed',sans-serif;cursor:pointer;visibility:hidden;}
@@ -1317,7 +1320,7 @@ function ckSegHTML(s,i){
     case 'box': h=`<p class="box">${inl(body)}</p>`; break;
     case 'caption': h=`<p class="cap">${inl(body)}</p>`; break;
     case 'footnote': h=`<p class="fn"><b>${esc(fnNumber(t.label))}</b>${inl(body)}</p>`; break;
-    case 'image': h=`<div class="ph">${esc(s.slice(2,s.indexOf(']')))}</div>`; break;
+    case 'image': h=`<div class="ph">${esc(s.slice(2,s.indexOf(']')))}</div>${figureHTML(CK.info&&CK.info.pid,s)}`; break;
     case 'table': h=tableHTML(s); break;
     default: h=`<p>${inl(s)}</p>`;
   }
@@ -1562,6 +1565,12 @@ const SEG_H=/^(#{1,6})[ \t]+/, SEG_F=/^\[\^([^\]\r\n\t ]+)\]:[ \t]*/;
 const SEG_REF=/\[\^([^\]\r\n\t ]+)\](?!:)/g;
 // whole-segment forms; JS $ without the m flag = Python \Z (end of the text)
 const SEG_IMG=/^!\[[^\]\r\n]*\]\([^)\s]+\)$/;
+// a figure the importer drew from the PDF (its box in the name): shown as it is, never translated
+const FIGURE_NAME=/\((gorsel-\d+-\d+-\d+-\d+-\d+)\)$/;
+function figureHTML(pid,s){
+  const m=FIGURE_NAME.exec(s||'');
+  return m&&pid?`<img class="fig" loading="lazy" alt="" src="/figure?project=${encodeURIComponent(pid)}&name=${m[1]}">`:'';
+}
 const SEG_CAP=/^::: \{custom-style="Caption"\}\n([\s\S]*)\n:::$/;
 const SEG_TAB=/^\|[^\n]*\|[ \t]*\n\|(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*(?:\n\|[^\n]*\|[ \t]*)*$/;
 const CAP_OPEN='::: {custom-style="Caption"}\n', CAP_CLOSE='\n:::';
@@ -2966,7 +2975,7 @@ function renderWindow(){
       // a placeholder: one quiet line, nothing to translate or approve (no "done" tint either)
       const label=(/^!\[([^\]]*)\]/.exec(P.segments[i])||[])[1]||'Görsel';
       div.className='seg img';
-      div.innerHTML=`<div class="img-line">${esc(label)} ${srcBtn(i)}</div>`;
+      div.innerHTML=`<div class="img-line">${esc(label)} ${srcBtn(i)}</div>${figureHTML(P.id,P.segments[i])}`;
       c.appendChild(div);
       continue;
     }
@@ -3236,7 +3245,7 @@ async function exportAs(mode){
   const base=P.name.replace(/[^a-z0-9]+/gi,'_')+'.'+P.target_lang.toLowerCase()+(mode==='redaksiyon'?'.redaksiyon':'');
   const body=mode==='redaksiyon'
     ?{mode, name:base, rows:P.segments.map((s,i)=>Object.assign({src:s, tgt:exportText([s],[P.finals[i]])},hasPageRef(i)?{comment:PAGE_REF_NOTE}:{}))}
-    :{mode:'word', name:base, markdown:exportText(P.segments,P.finals,(out,i)=>{
+    :{mode:'word', name:base, project:P.id, markdown:exportText(P.segments,P.finals,(out,i)=>{
         const t=segType(out).type;
         return hasPageRef(i)&&t!=='image'&&t!=='table'?docxComment(out,i):out;
       },unitsOf(P))};
