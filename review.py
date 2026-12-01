@@ -42,6 +42,11 @@ TITLES = {"rol": "İşaretli yazı ne?", "stil": "İşaretli yazı ne?", "baslik
           "onsayfa": "Bu ön sayfa yazısı çevrilsin mi?", "sahipsiz": "Bu satırlar nereye ait?"}
 
 
+def _font(style):
+    """a style without its font's subset tag ("VZILMB+Sabon|10" is "Sabon|10"): one font embedded twice is one look"""
+    return re.sub(r"^[A-Z]{6}\+", "", style) if style else style
+
+
 def _box(p, b):
     return [p["p"], round(b["x0"], 1), round(b["top"], 1), round(b["x1"], 1), round(b["bot"], 1)]
 
@@ -106,7 +111,7 @@ def questions(state, rendered):
             p, b = text[0]
         role = b["role"]
         shape = tuple(sorted(set(b.get("flags") or ()) & SHAPE))
-        q = add((qtype, role, b["style"], shape), qtype, p, b, "role:" + role,
+        q = add((qtype, role, _font(b["style"]), shape), qtype, p, b, "role:" + role,
                 target=[x["bid"] for _, x in unit], choices=_role_choices(role, attributed=bool(attr)))
         if attr:
             q.setdefault("attr", []).extend(attr)
@@ -123,7 +128,8 @@ def questions(state, rendered):
     # Marker reader: lines no Marker block held (orphans) are blocks of their own, asked once per page (a stretch of
     # pages in one chapter is one question, below); margin lines and notes the importer placed are not asked
     for p in pages:
-        ob = [b for b in p["blocks"] if b.get("orphan") and b.get("bid") and b["role"] not in ORPHAN_PLACED]
+        ob = [b for b in p["blocks"] if b.get("orphan") and b.get("bid") and b["role"] not in ORPHAN_PLACED
+              and re.search(r"\w", b["text"])]          # invisible marks alone (a zero-width space) are not asked
         if ob:
             q = add(("sahipsiz", p["p"]), "sahipsiz", p, ob[0], "none", target=[b["bid"] for b in ob], choices=[
                 {"key": "join", "label": "Üstteki bloğa ekle"}, {"key": "none", "label": "Ayrı paragraf (şimdiki)"},
@@ -146,7 +152,7 @@ def questions(state, rendered):
         for p in pages:
             for b in p["blocks"]:
                 if b.get("bid") and b["role"] in P.HEAD and not listed(b) and (not toc or b["role"] in covered):
-                    add(("baslik", b["role"], b["style"]), "baslik", p, b, "role:" + b["role"], choices=_role_choices(b["role"]))
+                    add(("baslik", b["role"], _font(b["style"])), "baslik", p, b, "role:" + b["role"], choices=_role_choices(b["role"]))
     if toc:
         level_role = {}
         for e in toc["entries"]:
@@ -161,7 +167,7 @@ def questions(state, rendered):
                 if not first <= p["p"] <= last:
                     continue
                 r = level_role.get(e["level"], "bölüm")
-                add(("icindekiler", e["level"], b["style"]), "icindekiler", p, b, "none", choices=[
+                add(("icindekiler", e["level"], _font(b["style"])), "icindekiler", p, b, "none", choices=[
                     {"key": "role:" + r, "label": ROLE_LABEL[r]}, {"key": "none", "label": "Olduğu gibi kalsın (şimdiki)"}])
             else:
                 missing.append(e)
@@ -201,11 +207,11 @@ def questions(state, rendered):
         if b is None:
             continue
         if "atif-eslesmedi" in m["flags"] and not book_level and i not in asked:
-            add(("atif", b["style"]), "atif", p, b, "none", choices=[
+            add(("atif", _font(b["style"])), "atif", p, b, "none", choices=[
                 {"key": "none", "label": "Rakam metinde kalsın (şimdiki)"}, {"key": "drop_refs", "label": "Rakam silinsin"}])
         if "not-eslesmedi" in m["flags"] and not paired & set(bids) and not any(
                 blocks.get(x, (0, {}))[1].get("user_note") for x in bids):
-            add(("not", b["style"]), "not", p, b, "none", choices=[
+            add(("not", _font(b["style"])), "not", p, b, "none", choices=[
                 {"key": "none", "label": "Olduğu gibi kalsın (şimdiki)"}, {"key": "role:sil", "label": "Atılsın"}])
     for n in notes["loose"]:
         if not n["bids"] or n["bids"][0] not in blocks:
@@ -304,9 +310,9 @@ def _regions(qs, d, blocks):
     for run in runs:
         b = shown(run[0])
         if len(run) == 1 and b.get("nwords", 0) <= P.T["q_short_words"]:
-            by_style.setdefault((b.get("style"),), []).extend(run)
-        elif all(shown(q).get("style") == b.get("style") and q["guess"] == run[0]["guess"] for q in run):
-            by_style.setdefault((b.get("style"), run[0]["guess"]), []).extend(run)
+            by_style.setdefault((_font(b.get("style")),), []).extend(run)
+        elif all(_font(shown(q).get("style")) == _font(b.get("style")) and q["guess"] == run[0]["guess"] for q in run):
+            by_style.setdefault((_font(b.get("style")), run[0]["guess"]), []).extend(run)
         else:
             keep.append(_one(run, blocks, "bolge"))
     keep += [_one(run, blocks, "kitap") for run in by_style.values()]

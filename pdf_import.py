@@ -286,6 +286,7 @@ THRESHOLDS = {
     "q_region_gap": 4,            # role/style questions in one chapter at most this many pages apart are one question when on one page or at one size (a reference list, a table, a page of figure text) - grouping round
     "q_attr_words": 15,           # a line under a quote, an epigraph or praise text read as its attribution has at most this many words - grouping round
     "q_short_words": 12,          # ...and short lines (at most this many words) of one style anywhere in the book are one question - grouping round
+    "hanging_wrap_share": 0.6,    # Marker reader: hanging-indent entries: this share of the indented runs follow a full line (an entry wrapping) - marker A2
     "mk_line_share": 0.5,         # Marker reader: a line goes to the Marker block holding at least this share of its box; else it is an orphan - marker A
 }
 
@@ -958,8 +959,9 @@ def _inside(c, b):
     return b[0] - bs <= (c.x0 + c.x1) / 2 <= b[2] + bs and b[1] - bs <= (c.top + c.bot) / 2 <= b[3] + bs
 
 
-def _figures(page_no, chars, images, orn_fonts):
-    """figure items, and the lettering inside them taken out of the text: (chars, items, fig_words, fig_text)"""
+def _figures(page_no, chars, images, orn_fonts, free=()):
+    """figure items, and the lettering inside them taken out of the text: (chars, items, fig_words, fig_text). In the
+    boxes of free (Marker's pictures, read as pictures from the page image) any amount of lettering is the figure's."""
     inside = _inside
     items, fig_words, fig_text = [], 0, []
     # a figure: its place in the flow, and the lettering inside it (diagram labels) belongs to the figure. Judged line
@@ -985,7 +987,7 @@ def _figures(page_no, chars, images, orn_fonts):
         own_lines = [l for l in page_lines if l["chars"] and all(inside(c, im) for c in l["chars"]) and label(l)]
         own = [c for l in own_lines for c in l["chars"]]
         words = sum(len("".join(c.ch for c in l["chars"]).split()) for l in own_lines)
-        if own and words <= T["fig_label_words"]:
+        if own and (words <= T["fig_label_words"] or im in free):
             ids = {id(c) for c in own}
             chars = [c for c in chars if id(c) not in ids]
             fig_words += words
@@ -1028,20 +1030,48 @@ def _paragraph_ctx(lines, W):
     return margin, pit, right
 
 
-def _hanging(lines, margin):
-    """lines set as hanging-indent entries (a bibliography, a notes list): the indented lines come in runs at least
-    as long as the runs of lines at the left edge, and two entries or more start at the edge"""
-    runs, prev = [], None
-    for l in lines:
-        ind = l["x0"] - margin.get((l["style"], l["box"] is not None), l["x0"]) > T["indent_em"] * l["size"]
+def _hanging(lines):
+    """lines set as hanging-indent entries (a bibliography, a notes list): the run's left edge (its leftmost lines,
+    whatever their style), and the lines off it come in runs at least as long as the runs on it, which stay short
+    (an entry's first line or two: body text has long runs at the edge). -> the left edge, or None"""
+    if len(lines) < 3:
+        return None
+    left = min(l["x0"] for l in lines)
+    right = max(l["x1"] for l in lines)
+    runs, prev, wraps = [], None, []
+    for a, l in zip([None] + lines, lines):
+        ind = l["x0"] - left > T["indent_em"] * l["size"]
         if runs and ind == prev:
             runs[-1][1] += 1
         else:
             runs.append([ind, 1])
+            if ind and a is not None:               # an indented run starts: after a full line (an entry wrapping)?
+                wraps.append(a["x1"] >= right - T["full_line_em"] * a["size"])
         prev = ind
     flush = [n for ind, n in runs if not ind]
     ind = [n for ind, n in runs[1:] if ind]              # a first line indented on its own is a paragraph's
-    return len(flush) >= 2 and len(ind) >= 2 and statistics.mean(ind) >= statistics.mean(flush)
+    # (notes with an indented first line come after a short last line: no hanging indent)
+    ok = (len(flush) >= 2 and len(ind) >= 2 and statistics.mean(ind) >= statistics.mean(flush)
+          and statistics.median(flush) <= 2 and sum(wraps) >= T["hanging_wrap_share"] * len(wraps))
+    return left if ok else None
+
+
+def _lead(t):
+    """the sign a line starts with, when it is a sign (a symbol or a dash) followed by a space, or "n)" for a number
+    or letter with a closing parenthesis"""
+    t = t.lstrip()
+    if re.match(r"(\d{1,2}|[a-z])\)\s", t):
+        return "n)"                                     # "2) ...", "b) ...": numbered the other way
+    if len(t) >= 2 and t[1] in " \u00a0\u2002\u2003\t" and (unicodedata.category(t[0])[0] == "S" or t[0] in "•◦▪●■–-"):
+        return t[0]
+    return None
+
+
+def _bullets(lines):
+    """the signs that start two lines or more of these lines: list markers"""
+    c = collections.Counter(_lead(l["plain"]) for l in lines)
+    c.pop(None, None)
+    return {k for k, n in c.items() if n >= 2}
 
 
 def _paragraphs(lines, page_no, ctx, marker=False):
@@ -1051,8 +1081,12 @@ def _paragraphs(lines, page_no, ctx, marker=False):
     margin, pit, right = ctx
     blocks, cur = [], None
 
+    # Marker reader: a list marked with any repeated sign at its lines' starts (•, ▪, 💬, ➢ ...), not only the ones ITEM knows
+    marks = _bullets(lines) if marker else set()
+    bullet = lambda l: bool(marks) and _lead(l["plain"]) in marks
+
     def new(l):
-        return dict(lines=[l], style=l["style"], box=l["box"], page=page_no, list=bool(ITEM.match(l["plain"])),
+        return dict(lines=[l], style=l["style"], box=l["box"], page=page_no, list=bool(ITEM.match(l["plain"])) or bullet(l),
                     mix=collections.Counter(l["mix"]))
 
     def inline_run(l, a):
@@ -1071,30 +1105,64 @@ def _paragraphs(lines, page_no, ctx, marker=False):
                 and a["x1"] >= right - T["indented_full_em"] * a["size"]
                 and not terminal(a["plain"]))
     indent = lambda l, mg: l["x0"] - mg > T["indent_em"] * l["size"]
-    dialogue = marker and sum(bool(SPEAKER.match(l["plain"])) for l in lines) >= 2
-    hanging = marker and _hanging(lines, margin)
+    # a dialogue: two turns or more, each after a line that ended (short of the edge, or closing its sentence);
+    # "New York: Basic Books" going on from a full line in a reference is no turn
+    # (in hanging-indent entries an indented line is an entry going on, whatever it reads like)
+    ended = lambda a: a is None or terminal(a["plain"]) or a["x1"] < right - T["full_line_em"] * a["size"]
+    hang = _hanging(lines) if marker else None
+    # (only when paragraphs are seen wrapping from an indented first line back to that edge, twice or more: verse set
+    # in never comes back to it)
+    starts = collections.Counter(round(l["x0"]) for l in lines)
+    run_style = collections.Counter(l["style"] for l in lines).most_common(1)[0][0] if lines else None
+    run_left = min((x for x, n in starts.items() if n >= 2), default=None) if marker else None
+    if run_left is not None and sum(a["x0"] - run_left > T["indent_em"] * a["size"] and abs(l["x0"] - run_left) <= T["indent_same_pt"]
+                                    and a["x1"] >= right - T["full_line_em"] * a["size"] for a, l in zip(lines, lines[1:])) < 2:
+        run_left = None
+    dialogue = marker and sum(bool(SPEAKER.match(l["plain"]) or SPEAKER_DASH.match(l["plain"])) and ended(a)
+                              and (hang is None or l["x0"] - hang <= T["indent_em"] * l["size"])
+                              for a, l in zip([None] + lines, lines)) >= 2
+    hanging = hang if marker and not dialogue else None
+    off = lambda l: l["x0"] - hanging > T["indent_em"] * l["size"]     # off the left edge of hanging entries
     for l in lines:
         if cur is None:
             cur = new(l)
             continue
         a = cur["lines"][-1]
         gap = l["base"] - a["base"]
-        restyled = l["style"] != cur["style"] and not (l["box"] == cur["box"] and inline_run(l, a))
+        # Marker reader: a paragraph's first line set in a display or small-caps font, full and running on, is its lead-in
+        lead_in = (marker and len(cur["lines"]) == 1 and a["x1"] >= right - T["full_line_em"] * a["size"] and not terminal(a["plain"])
+                   and abs(l["x0"] - a["x0"]) <= T["indent_em"] * l["size"])
+        restyled = l["style"] != cur["style"] and not (l["box"] == cur["box"] and (inline_run(l, a) or lead_in))
         st = cur["style"] if not restyled else l["style"]
         ref = pit.get(st, pit.get(l["style"], T["default_pitch_em"] * l["size"]))
         mg = margin.get((st, l["box"] is not None), margin[(l["style"], l["box"] is not None)])
-        if restyled or l["box"] != cur["box"]:
+        if marker and "rleft" in l:
+            mg = l["rleft"]                             # the left edge of its own Marker block (an extract set in)
+        elif marker and run_left is not None and l["style"] == run_style:
+            mg = min(mg, run_left)                      # first lines can outnumber the rest (a page of short dialogue)
+        if (hanging is not None and off(l) and l["box"] == cur["box"] and not ITEM.match(l["plain"]) and not NUM.match(l["plain"])
+                and not bullet(l) and abs(l["size"] - a["size"]) <= T["inline_size_pt"]):
+            brk = False                                 # an entry going on, whatever its lead-in's style
+        elif restyled or l["box"] != cur["box"]:
             brk = True
         elif gap > T["para_gap"] * ref or (gap < T["overlap_em"] * l["size"] and l["x0"] < a["x1"]):
             brk = True
         elif ITEM.match(l["plain"]) and len(l["plain"].strip()) > T["item_min_chars"] and not (marker and YEAR.match(l["plain"])):
             brk = True
-        elif marker and speaker(l["plain"], dialogue):
+        elif bullet(l):
+            brk = True                                  # the next item of a list
+        elif (marker and bullet(cur["lines"][0]) and abs(l["x0"] - cur["lines"][0]["x0"]) <= T["list_slack"]
+              and len(cur["lines"]) == 1 or marker and bullet(cur["lines"][0]) and len(cur["lines"]) > 1
+              and l["x0"] < cur["lines"][1]["x0"] - T["list_slack"]):
+            brk = True                                  # back at the sign's edge: the list is over
+        elif marker and "rleft" in l and terminal(a["plain"]) and a["x1"] < l["rright"] - T["full_line_em"] * a["size"]:
+            brk = True                                  # prose set without indents: a short line closing its sentence ends it
+        elif marker and turn(l["plain"], dialogue):
             brk = True                                  # a line of dialogue opens with its speaker's name
-        elif hanging:
+        elif hanging is not None:
             # entries set with a hanging indent (a bibliography, notes): an indented line goes on with its entry, a
             # line at the left edge starts the next one
-            brk = not indent(l, mg)
+            brk = not off(l)
         elif (l["x0"] - mg > T["indent_em"] * l["size"] and not (cur["list"] and l["x0"] >= cur["lines"][0]["x0"] - T["list_slack"])
               and not indented_run(l, a, mg)):
             brk = True
@@ -1109,6 +1177,8 @@ def _paragraphs(lines, page_no, ctx, marker=False):
             cur["style"] = cur["mix"].most_common(1)[0][0]     # a block's role follows its dominant style
     if cur:
         blocks.append(cur)
+    for b in blocks:
+        b["entry"] = hanging is not None                # an entry of a notes list or a bibliography
     return blocks
 
 
@@ -1174,8 +1244,9 @@ def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage)
     pics = [b["bbox"] for b in mbs if b["t"] in MK_PICTURE and (b["bbox"][2] - b["bbox"][0]) * (b["bbox"][3] - b["bbox"][1]) < full]
     area = lambda r: max(0.0, r[2] - r[0]) * max(0.0, r[3] - r[1])
     inter = lambda a, b: area((max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])))
+    marker_pics = list(pics)
     pics += [im for im in images if not any(inter(im, p) > 0.5 * area(im) for p in pics)]
-    chars, items, fig_words, fig_text = _figures(page_no, chars, pics, orn_fonts)
+    chars, items, fig_words, fig_text = _figures(page_no, chars, pics, orn_fonts, free=marker_pics)
     chars, tables = _tables(page_no, chars, hl, vl)
     items += tables
     lines = build_lines(chars, page_no, orn_fonts)
@@ -1231,6 +1302,18 @@ def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage)
     regions, empty = [], 0
     for k, mb in enumerate(texts):
         ls = sorted(own.get(k, ()), key=order)
+        if len(ls) >= 3:
+            # the block's own left edge (most of its lines start there): an extract set in from the body is measured
+            # against it, not against the body's
+            edges = collections.Counter(round(l["x0"]) for l in ls)
+            edge = max(edges, key=lambda x: (edges[x], -x))
+            # (only for justified prose, three full lines or more, and only when no line starts left of it: entries or
+            # items with a hanging indent, lists of short items keep the body's edge)
+            right = max(l["x1"] for l in ls)
+            if (edges[edge] >= 2 and min(l["x0"] for l in ls) >= edge - T["box_slack"] * 2
+                    and sum(l["x1"] >= right - T["box_slack"] * 2 for l in ls) >= 3):
+                for l in ls:
+                    l["rleft"], l["rright"] = edge, right
         if not ls:
             empty += mb["t"] not in MK_TABLE
             continue
@@ -1265,6 +1348,9 @@ def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage)
         if run:
             for b in _paragraphs([l for r in run for l in r["lines"]], page_no, ctx, marker=True):
                 blocks.append(block(b["lines"], collections.Counter(l["mk"] for l in b["lines"]).most_common(1)[0][0]))
+                blocks[-1]["list"] = b["list"]
+                if b["entry"]:
+                    blocks[-1]["entry"] = True
                 if all(l["mk"] is None for l in b["lines"]):
                     blocks[-1]["orphan"] = True
             run.clear()
@@ -1851,13 +1937,15 @@ class _Roles:
                 txt = b["text"]
                 if r not in ("sil", "ön sayfa"):
                     if r == "şiir/epigraf":
-                        if len(b["lines"]) == 1 and b["nwords"] <= T["poem_one_line_words"]:
-                            r = self._heading_for(b) or "gövde"
+                        if len(b["lines"]) == 1 and b["nwords"] <= T["poem_one_line_words"] and (not self.marker or b.get("mk") == "SectionHeader"):
+                            r = self._heading_for(b) or "gövde"     # (Marker reader: a line of a dialogue or a poem alone is no heading)
                         else:
                             r = "epigraf" if len(b["lines"]) <= T["epigraph_lines"] else "şiir"
                     if r != "kutu-başlık" and DASH.match(txt) and len(b["lines"]) <= T["attrib_lines"] and prev in ("şiir", "epigraf"):
                         r = "atıf"
                     if NUM.match(b["lines"][0]["plain"]) and r in ("gövde", "liste") and not (self.marker and YEAR.match(b["lines"][0]["plain"])):
+                        r = "liste"
+                    if self.marker and b.get("list") and _lead(b["lines"][0]["plain"]) and b["box"] is None and r in ("gövde", "şiir", "epigraf", "alıntı"):
                         r = "liste"
                     if b["box"] is not None and r == "gövde":
                         r = "kutu"
@@ -2021,7 +2109,7 @@ class _ShapeRoles:
     def _nameable(b):
         """hanging-indent entries, list items, references and lists of web addresses are set apart, but never a quote
         or verse"""
-        return ("hanging" not in b["why"] and not ITEM.match(b["text"]) and not re.search(r"://|www\.", b["text"])
+        return ("hanging" not in b["why"] and not ITEM.match(b["text"]) and not b.get("entry") and not re.search(r"://|www\.", b["text"])
                 and not re.search(r"\(\d{4}[a-z]?\)|\bet al\.|\bdoi\b|\bpp\. \d", b["text"]))
 
     def _shape_roles(self):
@@ -2052,13 +2140,28 @@ class _ShapeRoles:
         # old reader's error on notes and references; an epigraph or a quote needs strong typographic evidence: a line
         # of dialogue (its speaker's name, among others), or a layout set apart together with another style
         marker = self.marker
-        talk = {id(b) for k, (p, b) in enumerate(flow) if marker and SPEAKER.match(b["text"]) and any(
-            SPEAKER.match(flow[j][1]["text"]) for j in (k - 1, k + 1) if 0 <= j < len(flow))}
+        # (a label in capitals, "MYTH:", "NOTE:", is no speaker)
+        said = lambda t: (SPEAKER.match(t) or SPEAKER_DASH.match(t)) and not re.match(r"[*_]*[A-Z]{3,}\b", t)
+        talk = {id(b) for k, (p, b) in enumerate(flow) if marker and said(b["text"]) and any(
+            said(flow[j][1]["text"]) for j in (k - 1, k + 1) if 0 <= j < len(flow))}
 
         def strong(b):
             why = set(b.get("why") or ())
             return (not marker or id(b) in talk and bool(why)
+                    or {"indent", "indent-right"} <= why and not re.search(r"[;,]\s*(?:and|or)?\s*$", b["text"])   # set in from both
+                                                                    # margins: an extract (a list item ends with ";" or "; and")
                     or bool(why & {"indent", "indent-right", "narrow", "centered"}) and (bool(b.get("font_dev")) or bool(why & {"smaller", "italic-block"})))
+        # Marker reader: an entry of a notes list or a bibliography is never a heading; a short line Marker reads as a
+        # section header, set in the body's font (underlined, spaced: nothing the style tells), not closing a sentence,
+        # is one
+        if marker:
+            for p, b in flow:
+                if (b.get("mk") == "SectionHeader" and b["role"] == "gövde" and not b.get("entry") and len(b["lines"]) <= 2
+                        and b["nwords"] <= T["head_words"] and not terminal(b["text"]) and p["p"] not in front):
+                    b["role"], b["conf"], b["why"] = self._heading_for(b) or "alt başlık 1", 0.6, []
+            for p, b in flow:
+                if b.get("entry") and b["role"] in HEAD:
+                    b["role"], b["conf"] = ("liste" if NUM.match(b["text"]) or re.match(r"\d{1,3}\s", b["text"]) else "gövde"), None
         # epigraphs first: right after a heading of the top two levels (a sub-section's own title starts none), a run
         # of at most four short set-apart blocks (60 words each, 150 in all), an attribution possibly among them, and
         # then the body resumes with a normal paragraph or a sub-heading
@@ -2145,7 +2248,9 @@ class _ShapeRoles:
             # (prose broken over lines splits words at line ends; verse lines end with whole words)
             verse = (len(b["lines"]) >= T["verse_min_lines"] and "ragged" in why and not g["justified"] and bool(layout) and not g["hyphenated"]
                      and not re.search(r"://|www\.", b["text"]))
-            if not over and (verse or (b["role"] in ("şiir", "epigraf") and shape and not g["hyphenated"])):
+            if not over and id(b) in talk and shape and b["role"] in ("gövde", "şiir", "epigraf"):
+                b["role"], b["conf"] = "alıntı", 0.8      # Marker reader: a turn of a dialogue set apart
+            elif not over and (verse or (b["role"] in ("şiir", "epigraf") and shape and not g["hyphenated"])) and id(b) not in talk:
                 # (the style rule names short-lined multi-line blocks şiir/epigraf; away from a chapter start: verse)
                 b["role"], b["conf"] = "şiir", 0.9 if b["role"] == "şiir" else 0.7
             elif (not over and ("indent" in why or "indent-right" in why or id(b) in talk) and "centered" not in why and prev is not None
@@ -2705,6 +2810,13 @@ def join_lines(texts, hy, stats, amb=None):
 
 # a speaker's name opening a line of dialogue: "Charlie:", "Dr. Bruner:", "Susanna Kaysen:"
 SPEAKER = re.compile(r"^[*_]*(?:(?:Dr|Mr|Mrs|Ms|Prof|Sr|St)\.\s+)?[A-Z][\w’'-]*(?:\s+[A-Z][\w’'-]*){0,2}[*_]*:[*_]*\s+(\S)")
+# Marker reader: a speaker's name set before a dash ("The Young Lady — (softly) ...", a play or a dialogue in prose)
+SPEAKER_DASH = re.compile(r"^\s*(?:[A-Z][\w’'.-]*\s+){0,3}[A-Z][\w’'.-]*\s+[—–]\s+\S")
+
+
+def turn(t, dialogue=False):
+    """Marker reader: a line opening a turn of dialogue, with its speaker's name before a colon or a dash"""
+    return speaker(t, dialogue) or bool(dialogue and SPEAKER_DASH.match(t))
 
 
 def speaker(t, dialogue=False):

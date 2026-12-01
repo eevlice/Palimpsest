@@ -1543,6 +1543,37 @@ pb = P.marker_blocks(1, 500, 700, bib, [], frozenset(), [], [], [], bp)
 check("marker reader: hanging-indent entries in one Marker block are one block each",
       [b["text"].split()[8] for b in pb["blocks"]] == ["entry%d" % e for e in range(6)], [b["text"][:60] for b in pb["blocks"]])
 
+# a list marked with a sign ITEM does not know (an emoji), its items wrapping under a hanging indent, in one Marker
+# block with the paragraph above it: one block per item, the paragraph apart
+ls_ = line(FULL + "intro.", 60, 100) + line("★ " + FULL + "a", 60, 128, idx0=60) + line("first item ends.", 72, 142, idx0=120)
+ls_ += line("★ second item.", 60, 156, idx0=180) + line("★ " + FULL + "c", 60, 170, idx0=220) + line("third ends.", 72, 184, idx0=280)
+lp = dict(W=500, H=700, blocks=[dict(t="Text", bbox=[55, 88, 350, 190])])
+pl = P.marker_blocks(1, 500, 700, ls_, [], frozenset(), [], [], [], lp)
+check("marker reader: any repeated sign at line starts is a list marker, one block per item",
+      [(b["text"][:1], b["list"]) for b in pl["blocks"]] == [("w", False), ("★", True), ("★", True), ("★", True)]
+      and pl["blocks"][1]["text"].endswith("first item ends."), [(b["text"][:20], b["list"]) for b in pl["blocks"]])
+
+# an extract set in from both margins (a case vignette): a sentence closing at a line's end inside it starts no new
+# paragraph; the next paragraph of the extract starts at its first-line indent
+EX = "words " * 7                                                    # 42 chars: the extract's full line (x 80..311)
+ex = line(FULL + "body.", 60, 100)
+for k, t in enumerate([EX + "one", EX + "ends.", EX + "goes", EX + "on.", EX + "more"]):
+    ex += line(t, 80, 128 + 14 * k, idx0=60 + 60 * k)
+ex += line(EX + "end.", 80, 198, idx0=400) + line(EX[:-6] + "new", 95, 212, idx0=460) + line(EX + "last.", 80, 226, idx0=520)
+ep = dict(W=500, H=700, blocks=[dict(t="Text", bbox=[55, 88, 350, 104]), dict(t="Text", bbox=[75, 116, 330, 232])])
+pe = P.marker_blocks(1, 500, 700, ex, [], frozenset(), [], [], [], ep)
+check("marker reader: an extract set in keeps its paragraphs whole, its own first-line indent starts the next",
+      [len(b["lines"]) for b in pe["blocks"]] == [1, 6, 2], [(len(b["lines"]), b["text"][:30]) for b in pe["blocks"]])
+
+# a reference whose second line reads like a speaker ("New York: Press, 2001."): no dialogue, the entries stay whole
+rf = line(FULL + "Author, A.", 60, 100) + line("New York: Synthetic Press, 2001.", 75, 114, idx0=60)
+rf += line(FULL + "Author, B.", 60, 128, idx0=120) + line("London: Another Press, 2002.", 75, 142, idx0=180)
+rf += line(FULL + "Author, C.", 60, 156, idx0=240) + line("Paris: Third Press, 2003.", 75, 170, idx0=300)
+rp = dict(W=500, H=700, blocks=[dict(t="Text", bbox=[55, 88, 350, 176])])
+pr = P.marker_blocks(1, 500, 700, rf, [], frozenset(), [], [], [], rp)
+check("marker reader: 'City: Publisher' going on from a full line is no turn of dialogue",
+      [len(b["lines"]) for b in pr["blocks"]] == [2, 2, 2], [b["text"][-25:] for b in pr["blocks"]])
+
 bx = lambda n, x0, top, x1, bot: dict(n=n, x0=x0, top=top, x1=x1, bot=bot)
 got = [b["n"] for b in P._top_down([bx("foot", 60, 680, 300, 690), bx("body", 60, 200, 300, 400), bx("head", 60, 100, 300, 120),
                                      bx("right", 320, 50, 480, 300)])]

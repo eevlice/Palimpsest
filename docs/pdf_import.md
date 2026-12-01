@@ -70,6 +70,19 @@ smallest, where boxes overlap). Marker gives the regions, our typographic rules 
   overlap, list item, first-line indent, plus a speaker's line in a dialogue and, when the run is set with a hanging
   indent (`_hanging`: a bibliography, a notes list), each entry's first line. Marker joins short lines (dialogue,
   verse, entries) and splits paragraphs where no break is; these rules undo both.
+  Within a run, more rules than the old reader's:
+  - a list: any sign repeated at two lines' starts or more (•, ▪, 💬, "2)") starts an item, the item's wrapped lines
+    go with it, a line back at the sign's edge ends the list;
+  - hanging-indent entries (`_hanging`, measured against the run's own left edge, whatever the lines' fonts; the
+    indented lines mostly follow a full line): a style change inside an entry (a bold lead-in) does not split it, a
+    numbered or marked line always starts one, and an entry is never a heading or a quote;
+  - a dialogue: two turns or more ("Name:" or "Name —") after lines that ended; an indented line of hanging entries is
+    never a turn ("New York: Press"), nor is a label in capitals ("MYTH:");
+  - a page whose paragraphs wrap from an indented first line back to the left edge (short dialogue lines outnumbering
+    the rest) measures indents in its main style from that edge;
+  - justified prose set apart (an extract): indents are measured against its own Marker block's left edge, and a
+    short line closing its sentence ends a paragraph;
+  - a paragraph's first line in a display font, full and running on, stays with the paragraph.
 - Headings, page heads and feet, captions, contents keep Marker's block, split at a style change or a list item. A
   table Marker sees without rules stays text, one block per row; ruled tables are found as before.
 - Pictures are Marker's (vector diagrams too) plus pdfium images Marker missed; lettering inside goes as before.
@@ -77,8 +90,12 @@ smallest, where boxes overlap). Marker gives the regions, our typographic rules 
 - Blocks and lines carry Marker's type in `mk`. A `PageHeader`/`PageFooter` line in the margin goes, unless it starts
   with a callout's number on its page (a footnote).
 - Roles: Marker sets no quote apart, and a hanging or slight indent alone was the old reader's error on notes and
-  references; an epigraph or block quote needs strong evidence: a line of dialogue among others, or a layout set
-  apart (indent, narrow, centered) together with another style (font, smaller, italic).
+  references; an epigraph or block quote needs strong evidence: a line of dialogue among others, a block set in from
+  both margins (not a list item ending with ";" or "; and"), or a layout set apart (indent, narrow, centered) together with another style (font, smaller, italic).
+  A turn of dialogue set apart is a quote, never verse. A list item is `liste` outside a box. A short line Marker
+  calls a section header, in the body's font (underlined), not closing a sentence, is a heading; a one-line block in
+  a poem style is a heading only when Marker calls it one. Lettering inside a Marker picture is the figure's,
+  however much there is. A line beginning with a year ("1997. For ...") is no list item.
 - A front page (up to the contents, else the first chapter) with © or an ISBN is a colophon whatever its type.
 - A paragraph cut by a page break may go on after an opening quote or bracket (“word …).
 
@@ -420,6 +437,7 @@ first version of the importer; later rounds are the karne rounds, with the test 
 | `toc_similar` | 0.82 | ...or when the two are this similar | karne tur8 |
 | `toc_level_share` | 0.6 | a contents level maps to the heading role most (this share) of its matched entries have | contents round |
 | `toc_entry_words` | 25 | a block that is a contents entry not set as a heading has at most this many words | contents round |
+| `hanging_wrap_share` | 0.6 | Marker reader: hanging-indent entries: this share of the indented runs follow a full line (an entry wrapping; notes with an indented first line follow a short one) | marker A2 |
 | `mk_line_share` | 0.5 | Marker reader: a line goes to the Marker block holding at least this share of its box; else it is an orphan | marker A |
 
 ## Line-end hyphens
