@@ -1,5 +1,30 @@
 # Değişiklikler
 
+## 1.3.0 — 2026-12-01
+
+### Yeni
+- **Yeni PDF okuyucusu.** Sayfa düzeni ve okuma sırası (sütunlar, başlıklar, kutular, listeler, diyaloglar, dipnot
+  ve kaynakça girdileri) artık bir düzen modeliyle (Marker) okunur; metnin kendisi yine PDF'ten alınır, kaybolmaz.
+  Paragrafların yanlış yerden bölünmesi ve alıntı, liste, başlık gibi rollerin karışması belirgin azaldı.
+- **Görseller dosya olarak.** Görseller ve diyagramlar yer tutucu yazı yerine görselin kendisi olarak gelir:
+  çeviri ekranında görünür, Word çıktısına gömülür. Bir diyagramın parçaları tek görselde birleşir.
+- **Künye sayfası** (© ve ISBN'li sayfa) gövde yazısıyla dizilmiş olsa da çeviriden çıkarılır.
+- **Kontrol ekranı:** sayfada hiçbir bloğa düşmeyen satırlar kaybolmaz; "Bu satırlar nereye ait?" diye sorulur
+  (üstteki bloğa ekle / ayrı paragraf / atılsın).
+
+### Değişenler
+- Görsel ve diyagram içindeki yazılar çevrilmez, ayrı paragraf olmaz.
+- **Kurulum:** uygulama klasöründeki ortam yaklaşık 1,4 GB yer tutar. İlk açılışta PDF okuyucusunun modelleri bir
+  kez iner (yaklaşık 150 MB, bir iki dakika); internet yoksa uygulama yine açılır, PDF içe aktarma internetli bir
+  sonraki açılışta hazır olur.
+- **Lisans:** PDF okuyucusunun modelleri RAIL-M lisanslıdır: kişisel kullanım ve geliri 5 milyon doların altındaki
+  kuruluşlar için serbest.
+
+### Bilinen sınırlar
+- Renkli zeminli bazı kutular kutu olarak tanınmıyor (içindeki maddeler liste olarak gelir).
+- Çizgisiz tablolar metin olarak gelir.
+- Windows başlatıcısı (`start.bat`) gerçek bir Windows'ta denenmedi.
+
 ## 1.2.0 — 2026-10-26
 
 ### Yeni
