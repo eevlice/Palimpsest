@@ -1032,8 +1032,7 @@ def _paragraph_ctx(lines, W):
 
 def _hanging(lines):
     """lines set as hanging-indent entries (a bibliography, a notes list): the run's left edge (its leftmost lines,
-    whatever their style), and the lines off it come in runs at least as long as the runs on it, which stay short
-    (an entry's first line or two: body text has long runs at the edge). -> the left edge, or None"""
+    whatever their style), when the lines off it mostly start after a full line at the edge. -> the left edge, or None"""
     if len(lines) < 3:
         return None
     left = min(l["x0"] for l in lines)
@@ -1048,11 +1047,14 @@ def _hanging(lines):
             if ind and a is not None:               # an indented run starts: after a full line (an entry wrapping)?
                 wraps.append(a["x1"] >= right - T["full_line_em"] * a["size"])
         prev = ind
-    flush = [n for ind, n in runs if not ind]
-    ind = [n for ind, n in runs[1:] if ind]              # a first line indented on its own is a paragraph's
-    # (notes with an indented first line come after a short last line: no hanging indent)
-    ok = (len(flush) >= 2 and len(ind) >= 2 and statistics.mean(ind) >= statistics.mean(flush)
-          and statistics.median(flush) <= 2 and sum(wraps) >= T["hanging_wrap_share"] * len(wraps))
+    # entries wrap: an indented run starts after a full line at the edge, twice or more, and mostly so (a paragraph's
+    # indented first line, or an extract set in, comes after a short last line; notes with an indented first line too)
+    # ... and lines at the edge one after another are whole one-line entries, not a paragraph running on (body text)
+    full = lambda a: a["x1"] >= right - T["full_line_em"] * a["size"] and not terminal(a["plain"])
+    edge = lambda l: l["x0"] - left <= T["indent_em"] * l["size"]
+    runon = [full(a) for a, l in zip(lines, lines[1:]) if edge(a) and edge(l)]
+    ok = (sum(wraps) >= 2 and sum(wraps) >= T["hanging_wrap_share"] * len(wraps)
+          and sum(runon) < T["hanging_wrap_share"] * max(1, len(runon)))
     return left if ok else None
 
 
@@ -3643,8 +3645,13 @@ def build_markdown(doc, first_idx, last_idx):
                 stats["role_" + ROLE_TYPE[role]] += 1
             texts = [(l["md_nobold"] if role in HEAD else l["md"]).strip() for l in ls]
             box_here = b["box"] is not None
-            if role in ("gövde", "kutu"):
+            if role in ("gövde", "kutu") or doc.marker and role == "liste":
                 text = join_lines(texts, lex, stats, amb)
+                if role == "liste":                         # (Marker reader: an item or a note may go on overleaf)
+                    m = re.match(r"\s*(\**)(\d+\.)\s*(.*)", text, re.S)
+                    if m:
+                        mk, num, rest = m.groups()
+                        text = num + " " + (rest[len(mk):].lstrip() if mk and rest.startswith(mk) else mk + rest)
                 last = md[-1] if md and cur is None else None
                 # a quote cut by a page break whose rest did not keep the quote's shape (one line, no indent)
                 if (last and last[0] == "quote" and not box_here and not terminal(last[1]) and not b.get("nojoin")
@@ -3658,7 +3665,8 @@ def build_markdown(doc, first_idx, last_idx):
                 # included), same box, no closing punctuation, lowercase start. With a figure or table in between
                 # (pending), the continuation may start with a capital ("... Even among" / "CEOs, the top ...").
                 # A heading demoted to the paragraph going on (cont) joins whatever its font.
-                if (cur and not b.get("nojoin") and cur["page"] <= p["p"] and (fam_of(cur["style"]) == fam_of(b["style"]) or b.get("cont"))
+                fam = (lambda st: (re.sub(r"^[A-Z]{6}\+", "", fam_of(st)[0]), fam_of(st)[1])) if doc.marker else fam_of   # (one font embedded twice)
+                if (cur and not b.get("nojoin") and cur["page"] <= p["p"] and (fam(cur["style"]) == fam(b["style"]) or b.get("cont"))
                         and cur["box"] == box_here and not terminal(cur["text"])
                         and (re.match(r"[*_“‘\"(\[]*[a-z]" if doc.marker else r"[*_]*[a-z]", text) or pending or b.get("cont"))):
                     prev_text = cur["text"]

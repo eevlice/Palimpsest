@@ -73,9 +73,10 @@ smallest, where boxes overlap). Marker gives the regions, our typographic rules 
   Within a run, more rules than the old reader's:
   - a list: any sign repeated at two lines' starts or more (•, ▪, 💬, "2)") starts an item, the item's wrapped lines
     go with it, a line back at the sign's edge ends the list;
-  - hanging-indent entries (`_hanging`, measured against the run's own left edge, whatever the lines' fonts; the
-    indented lines mostly follow a full line): a style change inside an entry (a bold lead-in) does not split it, a
-    numbered or marked line always starts one, and an entry is never a heading or a quote;
+  - hanging-indent entries (`_hanging`, measured against the run's own left edge, whatever the lines' fonts): the
+    indented lines mostly start after a full line at the edge (an entry wrapping), and lines at the edge one after
+    another are whole entries, not a paragraph running on (body text); a style change inside an entry (a bold lead-in)
+    does not split it, a numbered or marked line always starts one, and an entry is never a heading or a quote;
   - a dialogue: two turns or more ("Name:" or "Name —") after lines that ended; an indented line of hanging entries is
     never a turn ("New York: Press"), nor is a label in capitals ("MYTH:");
   - a page whose paragraphs wrap from an indented first line back to the left edge (short dialogue lines outnumbering
@@ -97,7 +98,8 @@ smallest, where boxes overlap). Marker gives the regions, our typographic rules 
   a poem style is a heading only when Marker calls it one. Lettering inside a Marker picture is the figure's,
   however much there is. A line beginning with a year ("1997. For ...") is no list item.
 - A front page (up to the contents, else the first chapter) with © or an ISBN is a colophon whatever its type.
-- A paragraph cut by a page break may go on after an opening quote or bracket (“word …).
+- A paragraph cut by a page break may go on after an opening quote or bracket (“word …); a list item or numbered note
+  goes on overleaf like a paragraph; one font embedded under two subset tags ("VZILMB+Sabon") is one family.
 
 Stages 4–8 are otherwise the same for both readers.
 
