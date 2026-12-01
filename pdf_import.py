@@ -1343,8 +1343,10 @@ def marker_blocks(page_no, W, H, chars, boxes, orn_fonts, images, hl, vl, mpage)
             right = max(l["x1"] for l in ls)
             if (edges[edge] >= 2 and min(l["x0"] for l in ls) >= edge - T["box_slack"] * 2
                     and sum(l["x1"] >= right - T["box_slack"] * 2 for l in ls) >= 3):
+                main = collections.Counter((l["style"], l["box"]) for l in ls).most_common(1)[0][0]
                 for l in ls:
-                    l["rleft"], l["rright"] = edge, right
+                    if (l["style"], l["box"]) == main:      # (a poem in another style, a tinted panel keep their own edge)
+                        l["rleft"], l["rright"] = edge, right
         if not ls:
             empty += mb["t"] not in MK_TABLE
             continue
@@ -2182,6 +2184,9 @@ class _ShapeRoles:
                     or {"indent", "indent-right"} <= why and not re.search(r"[;,]\s*(?:and|or)?\s*$", b["text"])   # set in from both
                                                                     # margins: an extract (a list item ends with ";" or "; and")
                     or bool(why & {"indent", "indent-right", "narrow", "centered"}) and (bool(b.get("font_dev")) or bool(why & {"smaller", "italic-block"})))
+        # a short source line under it: a dash, or set flush right
+        source = lambda x: (len(x["lines"]) <= T["attrib_max_lines"] and x["nwords"] <= T["attrib_max_words"]
+                            and (bool(DASH.match(x["text"])) or "right" in (x.get("why") or ())))
         # Marker reader: an entry of a notes list or a bibliography is never a heading; a short line Marker reads as a
         # section header, set in the body's font (underlined, spaced: nothing the style tells), not closing a sentence,
         # is one
@@ -2201,7 +2206,8 @@ class _ShapeRoles:
                 continue
             run, words, j = [], 0, k + 1
             while (j < len(flow) and len(run) < T["epigraph_blocks"] and flow[j][1].get("why") and flow[j][1]["role"] not in HEAD
-                   and flow[j][1]["nwords"] <= T["epigraph_block_words"] and self._nameable(flow[j][1]) and strong(flow[j][1])):
+                   and flow[j][1]["nwords"] <= T["epigraph_block_words"] and self._nameable(flow[j][1])
+                   and (strong(flow[j][1]) or run and source(flow[j][1]))):     # (its attribution needs no more)
                 run.append(flow[j][1])
                 words += flow[j][1]["nwords"]
                 j += 1

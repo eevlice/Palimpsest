@@ -29,6 +29,9 @@ Agreed, not built yet. Short items; add new ones here, remove them when they shi
 - **Epigraph/verse edge cases**: a prose wrap where only one line reaches the right edge keeps its hard break; prose
   mistaken for verse (Characters' cataloguing page) keeps its line breaks.
 
+- **Marker reader, two edge cases** (tests marked xfail): a two-line statement set at body size in a font of its own is
+  flagged "stil-farkli" (indent-right); in a run of chapters opening with an epigraph, one attribution in a heading
+  style is not taken as the attribution.
 - **Sazima: a tinted box is not detected** (its background is not a grey path), so the 💬 items inside it become list
   items instead of box text (Marker reader).
 - **Marker --use_llm (Haiku) on table pages only**: chosen by the triage; with OCR off Marker gives tables no cells.
