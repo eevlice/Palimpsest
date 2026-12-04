@@ -1,0 +1,11 @@
+[
+ {"source": "The dog slept by the fire.", "translation": "⟦⟧ No markers here. Quotes: keep the single quotes.\n\nKöpek ateşin yanında uyudu.", "leak": true},
+ {"source": "The dog slept by the fire.", "translation": "Note: the preceding translation uses single quotes.\nKöpek ateşin yanında uyudu.", "leak": true},
+ {"source": "The dog slept by the fire.", "translation": "Köpek ateşin yanında uyudu.\n\nThis is the translation of the segment, with the quotes kept.", "leak": true},
+ {"source": "The dog slept by the fire.", "translation": "Köpek ateşin yanında uyudu.", "leak": false},
+ {"source": "She sang 'Let It Be' that night.", "translation": "O gece ‘Let It Be’ şarkısını söyledi.", "leak": false},
+ {"source": "On the wall: 'Keep the door shut, this is not a way out.'", "translation": "Duvarda:\nKeep the door shut, this is not a way out.", "leak": false},
+ {"source": "A note on ten o'clock.", "translation": "On saat üzerine bir not: o saatte herkes uyur ve bu da bir kural.", "leak": false},
+ {"source": "Quotes: what the books said.", "translation": "Quotes: what the books said.", "leak": false},
+ {"source": "The dog⟦1⟧ slept.", "translation": "Köpek⟦1⟧ uyudu.", "leak": false}
+]

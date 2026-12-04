@@ -8,10 +8,12 @@ way the editor would, but with that paragraph's own approved translation kept ou
 close the new translation is to the approved one: chrF (character n-grams 1-6, beta 2; 0-100, higher is closer) and
 the character edit distance over the longer length (0 = identical).
 
-  eski  the context before 7ea32ed: 220-character edges of the paragraphs before and after, the last 4 approved
-        pairs before it cut to 80 characters each.
-  yeni  today's context (server.build_translation_call): the neighbours whole, the translation of the paragraph
-        before, the approved pairs that share terms and names with it.
+  eski  the default context (server.build_per_call_legacy): 220-character edges of the paragraphs before and after,
+        the last 4 approved pairs before it cut to 80 characters each.
+  yeni  the "Geniş bağlam" project setting (server.build_per_call): the neighbours whole, the translation of the
+        paragraph before, the approved pairs that share terms and names with it.
+
+Each paragraph goes through server.translate_request, as in the editor (a note of the model's is asked away once).
 
 PAID: without --yes it prints the sample and a cost estimate and stops. With --yes it calls the model; each call and
 the totals go to DIR (default: palimpsest-compare in the system temp folder), never to the app's spending log.
@@ -89,7 +91,7 @@ def approved(P, j):
     return bool(P["approved"][j] and P["finals"][j])
 
 
-def payload(P, i, model, effort):
+def payload(P, i, model, effort, mode="yeni"):
     b, a = neighbor_index(P, i, -1), neighbor_index(P, i, 1)
     memory = [[j, P["segments"][j], P["finals"][j]] for j in range(len(P["segments"]))
               if j != i and approved(P, j) and seg_kind(P, j) not in ("image", "footnote")]
@@ -99,54 +101,18 @@ def payload(P, i, model, effort):
         "terms": P.get("terms", ""), "rules": P.get("rules", "") or "", "style_sample": P.get("style", ""),
         "text": P["segments"][i], "before": P["segments"][b] if b >= 0 else "",
         "after": P["segments"][a] if a >= 0 else "", "memory": memory,
-        "before_tr": (P["finals"][b] or "") if b >= 0 else "",
+        "before_tr": (P["finals"][b] or "") if b >= 0 else "", "index": i, "context": mode,
+        "typography": P.get("typography", True),
     }
 
 
-def _edge(text, chars, from_end):
-    if len(text) <= chars:
-        return text
-    if from_end:
-        cut = text[-chars:]
-        sp = cut.find(" ")
-        return ("…" + cut[sp + 1:]) if sp != -1 else ("…" + cut)
-    cut = text[:chars]
-    sp = cut.rfind(" ")
-    return (cut[:sp] + "…") if sp != -1 else (cut + "…")
-
-
-def legacy_per_call(d, i, text):
-    """The per-call part as /translate_simple built it before 7ea32ed (kept here only to compare against)."""
-    P_memory = [m for m in d["memory"] if m[0] < i][-4:]
-    lines = []
-    for _, s, f in P_memory:
-        s, f = segtypes.strip_for_context(s or ""), segtypes.strip_for_context(f or "")
-        if s and f:
-            lines.append(s[:80] + " => " + f[:80])
-    before = segtypes.strip_for_context(d["before"] or "")
-    after = segtypes.strip_for_context(d["after"] or "")
-    parts = []
-    if lines:
-        parts.append("EARLIER APPROVED TRANSLATIONS (match these):\n" + "\n".join(lines))
-    if before:
-        parts.append(f"PRECEDING TEXT (context only, do NOT translate):\n{_edge(before, 220, True)}")
-    if after:
-        parts.append(f"FOLLOWING TEXT (context only, do NOT translate):\n{_edge(after, 220, False)}")
-    parts.append(f"Translate ONLY the SEGMENT below into {d['target_lang']}. "
-                 f"Follow the brief, term sheet, rules, and style. "
-                 f"Output ONLY the translation.\n\nSEGMENT:\n{text}")
-    return "\n\n".join(parts)
-
-
 def build(P, i, mode, model, effort):
-    d = payload(P, i, model, effort)
+    d = payload(P, i, model, effort, mode)
     raw = d["text"].strip()
     src_type = segtypes.seg_type(raw)
     text, refs = segtypes.to_prompt(raw)
     text = text.strip()
     system_text, standing, per_call = server.build_translation_call(d, text, src_type)
-    if mode == "eski":
-        per_call = legacy_per_call(d, i, text)
     return system_text, standing, per_call, text, refs, src_type
 
 
@@ -206,11 +172,10 @@ def main():
     results, spent = {m: [] for m in modes}, 0.0
     for mode in modes:
         for i in idx:
-            system_text, standing, per_call, text, refs, src_type = build(P, i, mode, f"{provider}::{model}", a.effort)
-            out, cost, tokens = providers.call(provider, model, system_text, standing, per_call, effort=a.effort)
-            final, _ = segtypes.from_model(out, text, refs, src_type)
-            if P.get("typography", True) and P.get("target_lang", "Turkish").lower().startswith(("turk", "türk")):
-                final = server.turkish_typography(final)
+            calls = []
+            final, cost, tokens, _ = server.translate_request(
+                payload(P, i, f"{provider}::{model}", a.effort, mode), lambda t, c: calls.append(t))
+            tokens = {**tokens, "calls": len(calls)}       # 2 when a note of the model's was asked away
             ref = P["finals"][i]
             r = {"seg": i, "chrf": round(chrf(final, ref), 2), "edit": round(edit_ratio(final, ref), 4),
                  "cost": cost, "tokens": tokens, "translation": final}

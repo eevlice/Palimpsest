@@ -32,14 +32,14 @@ function line(prefix) {           // a one-line top-level statement
   return src.slice(at, src.indexOf('\n', at));
 }
 const code = [
-  line('const esc='), line('const SEG_H='), line('const SEG_HATTR='), line('const SEG_REF='), line('const SEG_IMG='), line('const SEG_CAP='), line('const SEG_TAB='), line('const CAP_OPEN='), line('const SEG_FENCE='), line('const FENCE_TYPE='), line('const SEG_BQ='), line('const FENCE_STYLE_OF='), line('const NAMED='), line("const MASK="), line('const PARSE_CACHE='), line('const WIN='), line('const RAIL_PER_ROW='), line('const STATE_CLS='), line('const PAGE_REF_NOTE='), src.slice(src.indexOf('const ROLE_CHOICES='), src.indexOf('function roleOf(')), line('const unitId='), line('const roleUnit='), line('const unitsOf='), line('let _glossCache='),
+  line('const esc='), line('const SEG_H='), line('const SEG_HATTR='), line('const SEG_REF='), line('const SEG_IMG='), line('const SEG_CAP='), line('const SEG_TAB='), line('const CAP_OPEN='), line('const SEG_FENCE='), line('const FENCE_TYPE='), line('const SEG_BQ='), line('const FENCE_STYLE_OF='), line('const NAMED='), line("const MASK="), line('const PARSE_CACHE='), line('const WIN='), line('const RAIL_PER_ROW='), line('const STATE_CLS='), line('const PAGE_REF_NOTE='), src.slice(src.indexOf('const ROLE_CHOICES='), src.indexOf('function roleOf(')), line('const unitId='), line('const roleUnit='), line('const unitsOf='), line('let _glossCache='), line('const META_START='), line('const EN_META_WORDS='),
   ...['foldCase', 'segType', 'segMarkerLen', 'segTailLen', 'wrapSeg', 'fnNumber', 'typeOf', 'refLabels', 'maskRefs',
-      'inlineParse', 'isWordChar', 'findSpans', 'parseTerms', 'glossHitsForText', 'trLower', 'glossTerms', 'tgtStem', 'tgtPresent', 'glossMissing',
+      'inlineParse', 'isWordChar', 'findSpans', 'parseTerms', 'glossHitsForText', 'trLower', 'glossTerms', 'tgtStem', 'tgtPresent', 'glossMissing', 'metaLeak',
       'searchSpans', 'renderSource', 'refMismatch', 'neighborIndex', 'neighborText', 'canMerge', 'exportText', 'exportSeg', 'roleOf', 'canChangeRole', 'segBody', 'withRole', 'stripMarker', 'lookAlikes', 'setRole', 'unitOf', 'unitClass', 'leaveUnit', 'joinUnits', 'unitKind', 'suspectSpans', 'mdFileName', 'mdBlob', 'hasPageRef', 'pageRefFlag', 'docxComment',
       'normalizeProject', 'isDone', 'mergeMeta', 'projectForSave', 'splitRow', 'parseMdTable', 'cellEsc', 'buildMdTable', 'emptyLike', 'tableShapeOf', 'tableMismatch', 'gridFits', 'mdInline', 'tableHTML', 'hasSource', 'srcBtn', 'devFlag', 'firstSegForPage', 'linkifyPages', 'autoTermsFilter', 'headingTitle', 'computeSections', 'sectionStats', 'segState', 'padWidth', 'railLabel',
       'windowStartFor', 'windowLabel', 'goToWindow', 'railGoto', 'pageEarlier', 'pageLater', 'jumpToLastTranslated', 'lastTranslatedIndex',
       'roman', 'headingDepths', 'railModel', 'flowCells', 'railWhere', 'railCellClass', 'railOpen', 'applyRailOpen', 'setRailOpen'].map(fn), block('const ICON='), block('window.mergeDown='), block('window.undoMerge='), block('window.undoRole='),
-  'return {glossMissing,segType,inlineParse,findSpans,renderSource,refMismatch,neighborText,canMerge,exportText,normalizeProject,' +
+  'return {metaLeak,glossMissing,segType,inlineParse,findSpans,renderSource,refMismatch,neighborText,canMerge,exportText,normalizeProject,' +
   'headingTitle,computeSections,sectionStats,isDone,mergeMeta,projectForSave,parseMdTable,buildMdTable,emptyLike,tableShapeOf,tableMismatch,gridFits,tableHTML,hasSource,srcBtn,devFlag,unitOf,unitClass,leaveUnit,joinUnits,roleUnit,unitsOf,roleOf,canChangeRole,withRole,segBody,lookAlikes,setRole,undoRole:()=>window.undoRole(),suspectSpans,mdFileName,mdBlob,hasPageRef,pageRefFlag,docxComment,firstSegForPage,linkifyPages,autoTermsFilter,mergeDown:(i)=>window.mergeDown(i),undoMerge:()=>window.undoMerge(),getP:()=>P,segState,railLabel,roman,headingDepths,railModel,flowCells,railWhere,railCellClass,railOpen,applyRailOpen,setRailOpen,RAIL_PER_ROW,' +
   'windowStartFor,windowLabel,goToWindow,railGoto,pageEarlier,pageLater,jumpToLastTranslated,PREFS_:()=>PREFS,LAYOUT,SAVED,' +
   'getWin:()=>winStart,setWin:v=>{winStart=v},calls:CALLS,setMerge:v=>{MERGE_MODE=v},setP:p=>{P=p},setSearch:q=>{SEARCH={query:q}}};'
@@ -488,6 +488,11 @@ check('sections: heading with a footnote ref keeps the title clean', api.heading
   check('glossary check: no term in the source, or no translation yet, no warning',
         api.glossMissing(2) === '' && (p.finals[0] = '', api.glossMissing(0) === ''));
 }
+
+
+// the model's notes in a translation: the same fixture as tests/test_context.py
+for (const c of JSON.parse(fs.readFileSync(path.join(__dirname, 'leak_fixture.json'), 'utf8')))
+  check('model note: ' + (c.leak ? 'caught ' : 'not a note ') + JSON.stringify(c.translation.slice(0, 40)), !!api.metaLeak(c.source, c.translation, 'Turkish') === c.leak);
 
 console.log(failed ? 'FAILED ' + failed : 'ALL PASS');
 process.exit(failed ? 1 : 0);

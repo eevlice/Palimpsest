@@ -802,6 +802,7 @@
       <label>Kurallar — katı kısıtlamalar, satır satır</label>
       <textarea id="d-rules" class="mono-sm" style="min-height:90px;"></textarea>
       <label class="typo-opt"><input type="checkbox" id="d-typo"> Tırnak ve üç nokta Türkçe dizilsin (“ ” ‘ ’ …)</label>
+      <label class="typo-opt" title="Komşu paragraflar tam, önceki paragrafın çevirisi ve terim/ad paylaşan onaylı çeviriler modele gider"><input type="checkbox" id="d-ctx"> Geniş bağlam (deneme)</label>
     </div>
     <div class="drawer hidden" id="drawer-brief">
       <label>Özet</label><textarea id="d-syn" style="min-height:80px;"></textarea>
@@ -1874,7 +1875,28 @@ function glossMissing(i){
   if(!miss.length) return '';
   return 'Sözlük: '+miss.slice(0,2).map(t=>t.src+' → '+t.tgt).join(' · ')+(miss.length>2?' · +'+(miss.length-2):'')+' çeviride yok';
 }
-function updateSegWarn(i){ const el=$('warn-'+i); if(el) el.textContent=refMismatch(i)||tableMismatch(i)||glossMissing(i); }
+// The model's own notes in a translation (segtypes.meta_leak mirrors this; tests/leak_fixture.json checks both): a
+// ⟦⟧ marker the source lacks, a line opening "Note:", "Quotes:", "No markers"…, or an English sentence of function words.
+const META_START=/^[\s>*_\-–—•]*(?:no markers?|notes?|quotes?|markers?|translation|translator'?s note|explanation|comment)\b\s*[:.]/i;
+const EN_META_WORDS=new Set('the a an is are was here there this that these it its of to in for with and or no not keep kept uses use so as be translation marker markers quote quotes segment preceding following'.split(' '));
+function metaLeak(source,tr,targetLang){
+  const letters=t=>(t.toLowerCase().match(/\p{L}+/gu)||[]);
+  const srcLetters=letters(source||'').join(' ');
+  for(const line of (tr||'').split('\n')){
+    const s=line.trim(); if(!s) continue;
+    const words=letters(s);
+    if(words.length&&srcLetters.includes(words.join(' '))) continue;
+    if((s.includes('⟦')||s.includes('⟧'))&&!(source||'').includes('⟦')) return s;
+    if(META_START.test(s)) return s;
+    if(words.length>=5&&!/^eng/i.test(targetLang||'Turkish')&&words.filter(w=>EN_META_WORDS.has(w)).length/words.length>=0.35) return s;
+  }
+  return '';
+}
+function leakWarn(i){
+  const l=metaLeak(P.segments[i],P.finals[i],P.target_lang);
+  return l?'Modelin notu çeviriye karışmış olabilir: «'+(l.length>60?l.slice(0,60)+'…':l)+'»':'';
+}
+function updateSegWarn(i){ const el=$('warn-'+i); if(el) el.textContent=refMismatch(i)||tableMismatch(i)||leakWarn(i)||glossMissing(i); }
 
 // ================================================================
 // TABLES: a markdown table segment is drawn as a real table; its translation is edited cell by cell and saved as
@@ -2341,6 +2363,8 @@ function enterWorkspace(){
     });
     $('d-typo').checked=P.typography!==false;
     $('d-typo').onchange=()=>{P.typography=$('d-typo').checked;queueSave();};
+    $('d-ctx').checked=P.context==='yeni';
+    $('d-ctx').onchange=()=>{P.context=$('d-ctx').checked?'yeni':'eski';queueSave();};
   }catch(e){}
   try{ renderSugBar(); }catch(e){}
   // Wire glossary drawer buttons safely
@@ -3181,7 +3205,8 @@ window.runSeg=async(i)=>{
     source_lang:P.source_lang,target_lang:P.target_lang,
     synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_sample:P.style,
     text:P.segments[i],before:neighborText(i,-1),
-    after:neighborText(i,1),before_tr:beforeTranslation(i),memory:memoryPairs(i),typography:P.typography!==false};
+    after:neighborText(i,1),before_tr:beforeTranslation(i),memory:memoryPairs(i),typography:P.typography!==false,
+    index:i,context:P.context==='yeni'?'yeni':'eski'};
   try{
     const res=await fetch('/translate_simple',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});

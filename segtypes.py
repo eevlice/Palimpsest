@@ -200,3 +200,34 @@ def reorder_footnotes(segs):
             warnings.append({"kind": "orphan", "label": label,
                              "message": "Atıf yapılmayan dipnot: [^%s]" % label})
     return out, warnings
+
+
+# ---- the model's own notes in a translation (index.html's metaLeak() mirrors this; tests/leak_fixture.json checks both)
+META_START = re.compile(r"^[\s>*_\-–—•]*(?:no markers?|notes?|quotes?|markers?|translation|translator'?s note|explanation"
+                        r"|comment)\b\s*[:.]", re.I)
+EN_META_WORDS = {"the", "a", "an", "is", "are", "was", "here", "there", "this", "that", "these", "it", "its", "of",
+                 "to", "in", "for", "with", "and", "or", "no", "not", "keep", "kept", "uses", "use", "so", "as", "be",
+                 "translation", "marker", "markers", "quote", "quotes", "segment", "preceding", "following"}
+LETTERS = re.compile(r"[^\W\d_]+")
+
+
+def meta_leak(source, translation, target_lang="Turkish"):
+    """A line of the translation that is the model talking, not translating: a ⟦⟧ marker the source does not have,
+    a line opening "Note:", "Quotes:", "No markers" and the like, or (target not English) an English sentence made
+    mostly of function words. A line that is in the source too is the book's, never a note. Returns the line or ''."""
+    src_letters = " ".join(LETTERS.findall(source.lower()))
+    for line in translation.split("\n"):
+        s = line.strip()
+        if not s:
+            continue
+        words = LETTERS.findall(s.lower())
+        if words and " ".join(words) in src_letters:
+            continue
+        if ("⟦" in s or "⟧" in s) and "⟦" not in source:
+            return s
+        if META_START.match(s):
+            return s
+        if (len(words) >= 5 and not target_lang.lower().startswith("eng")
+                and sum(w in EN_META_WORDS for w in words) / len(words) >= 0.35):
+            return s
+    return ""

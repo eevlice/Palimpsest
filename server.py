@@ -370,10 +370,52 @@ def build_per_call(src, tgt, text, before, after, memory, before_tr="", terms=""
     else:
         mem = "\n\n".join(f"{src}: {s}\n{tgt}: {f}" for s, f in pick_memory(text, memory, terms))
     parts = []
-    if mem: parts.append(f"EARLIER APPROVED TRANSLATIONS OF RELATED PASSAGES (match their terms and voice):\n{mem}")
-    if before: parts.append(f"PRECEDING TEXT (context only, do NOT translate):\n{before}")
-    if before_tr: parts.append(f"ITS TRANSLATION SO FAR (continue from it in voice and terms; do NOT repeat it):\n{before_tr}")
-    if after: parts.append(f"FOLLOWING TEXT (context only, do NOT translate):\n{after}")
+    only = "CONTEXT ONLY: DO NOT TRANSLATE, DO NOT COMMENT"
+    if mem: parts.append(f"EARLIER APPROVED TRANSLATIONS OF RELATED PASSAGES ({only}; match their terms and voice):\n{mem}")
+    if before: parts.append(f"PRECEDING TEXT ({only}):\n{before}")
+    if before_tr: parts.append(f"ITS TRANSLATION SO FAR (CONTEXT ONLY: DO NOT REPEAT, DO NOT COMMENT; continue from it in "
+                               f"voice and terms):\n{before_tr}")
+    if after: parts.append(f"FOLLOWING TEXT ({only}):\n{after}")
+    parts.append(
+        f"Translate ONLY the SEGMENT below into {tgt}. "
+        f"Follow the brief, term sheet, rules, and style.\n\nSEGMENT:\n{text}\n\n"
+        f"Write only the translation of the SEGMENT: no explanations, no notes, no comments on markers or quotes."
+    )
+    return "\n\n".join(parts)
+
+
+def _edge_snippet(text, chars, from_end):
+    """A 220-character edge of a neighbouring paragraph, cut at a space (the "eski" context)."""
+    if len(text) <= chars:
+        return text
+    if from_end:
+        cut = text[-chars:]
+        sp = cut.find(" ")
+        return ("…" + cut[sp + 1:]) if sp != -1 else ("…" + cut)
+    cut = text[:chars]
+    sp = cut.rfind(" ")
+    return (cut[:sp] + "…") if sp != -1 else (cut + "…")
+
+
+def build_per_call_legacy(tgt, text, before, after, memory, index=None):
+    """The per-call part as it was before 7ea32ed, the default again (the "eski" context): the last 4 approved pairs
+    before the paragraph cut to 80 characters, 220-character edges of the paragraphs before and after. Measured
+    against approved translations (chrF, scripts/compare_context.py) the "yeni" context did not come closer, and once
+    it let a note of the model's into the text, so it waits behind a project setting."""
+    if isinstance(memory, str):
+        lines = [memory] if memory else []
+    else:
+        pairs = [m[-2:] for m in memory or [] if isinstance(m, (list, tuple)) and len(m) >= 2
+                 and (index is None or len(m) < 3 or m[0] < index)][-4:]
+        lines = []
+        for s_, f_ in pairs:
+            s_, f_ = segtypes.strip_for_context(s_ or ""), segtypes.strip_for_context(f_ or "")
+            if s_ and f_:
+                lines.append(s_[:80] + " => " + f_[:80])
+    parts = []
+    if lines: parts.append("EARLIER APPROVED TRANSLATIONS (match these):\n" + "\n".join(lines))
+    if before: parts.append(f"PRECEDING TEXT (context only, do NOT translate):\n{_edge_snippet(before, 220, True)}")
+    if after: parts.append(f"FOLLOWING TEXT (context only, do NOT translate):\n{_edge_snippet(after, 220, False)}")
     parts.append(
         f"Translate ONLY the SEGMENT below into {tgt}. "
         f"Follow the brief, term sheet, rules, and style. "
@@ -1027,26 +1069,52 @@ def build_translation_call(d, text, src_type):
     standing = build_standing_context(
         d.get("synopsis", ""), d.get("terms", ""),
         d.get("rules", ""), segtypes.strip_block(d.get("style_sample", "") or ""))
-    per_call = build_per_call(
-        src, tgt, text,
-        segtypes.strip_for_context(d.get("before", "") or ""),
-        segtypes.strip_for_context(d.get("after", "") or ""),
-        d.get("memory", ""),
-        segtypes.strip_for_context(d.get("before_tr", "") or ""),
-        d.get("terms", ""))
+    before = segtypes.strip_for_context(d.get("before", "") or "")
+    after = segtypes.strip_for_context(d.get("after", "") or "")
+    if d.get("context") == "yeni":
+        per_call = build_per_call(src, tgt, text, before, after, d.get("memory", ""),
+                                  segtypes.strip_for_context(d.get("before_tr", "") or ""), d.get("terms", ""))
+    else:
+        per_call = build_per_call_legacy(tgt, text, before, after, d.get("memory", ""), d.get("index"))
     return system_text, standing, per_call
 
 
-@app.route("/translate_simple", methods=["POST"])
-def translate_simple():
-    """Single-pass translation with prompt caching."""
-    d = request.get_json()
+def translate_request(d, log=None):
+    """One paragraph translated from the editor's payload: the model's answer back in the book's markdown, Turkish
+    typography if asked. When the answer carries a note of the model's (segtypes.meta_leak) it is asked once more;
+    a second note is left in with a warning (the editor shows it too). log(tokens, cost) is called for each call.
+    Returns (final, cost of all calls, tokens of the last, warnings)."""
     provider, model = parse_model_key(d.get("model"))
-    src, tgt = d.get("source_lang", "English"), d.get("target_lang", "Turkish")
+    tgt = d.get("target_lang", "Turkish")
     raw_text = d.get("text", "").strip()
     src_type = segtypes.seg_type(raw_text)
     text, ref_labels = segtypes.to_prompt(raw_text)
     text = text.strip()
+    system_text, standing, per_call = build_translation_call(d, text, src_type)
+    total = 0.0
+    for attempt in (1, 2):
+        result, cost, tokens = providers.call(provider, model, system_text, standing, per_call,
+                                              effort=d.get("effort", "off"))
+        total += cost
+        if log:
+            log(tokens, cost)
+        final, warnings = segtypes.from_model(result, text, ref_labels, src_type)
+        if d.get("typography", True) and tgt.lower().startswith(("turk", "türk")):
+            final = turkish_typography(final)
+        leak = segtypes.meta_leak(raw_text, final, tgt)
+        if not leak:
+            break
+    if leak:
+        warnings.append("Modelin notu çeviriye karışmış olabilir: «%s»" % leak[:60])
+    return final, total, tokens, warnings
+
+
+@app.route("/translate_simple", methods=["POST"])
+def translate_simple():
+    """One paragraph, with prompt caching (translate_request)."""
+    d = request.get_json()
+    provider, model = parse_model_key(d.get("model"))
+    text = segtypes.to_prompt(d.get("text", "").strip())[0].strip()
     effort = d.get("effort", "off")
     project_id, project_name = d.get("id", ""), d.get("name", "")
     if not text:
@@ -1054,18 +1122,10 @@ def translate_simple():
     if not keys.get_key(provider):
         return jsonify({"error": f"No API key for {provider}. Add one from Settings."}), 500
     try:
-        system_text, standing, per_call = build_translation_call(d, text, src_type)
-        result, cost, tokens = providers.call(
-            provider, model, system_text, standing, per_call, effort=effort)
-        spending.log_call(project_id, project_name, provider, model, effort, tokens, cost)
-
-        final, warnings = segtypes.from_model(result, text, ref_labels, src_type)
-        if d.get("typography", True) and tgt.lower().startswith(("turk", "türk")):
-            final = turkish_typography(final)
-        return jsonify({
-            "final": final, "cost": cost,
-            "tokens": tokens, "warnings": warnings
-        })
+        def log(tokens, cost):
+            spending.log_call(project_id, project_name, provider, model, effort, tokens, cost)
+        final, cost, tokens, warnings = translate_request(d, log)
+        return jsonify({"final": final, "cost": cost, "tokens": tokens, "warnings": warnings})
     except Exception as e:
         return jsonify({"error": f"Translation failed: {e}"}), 500
 

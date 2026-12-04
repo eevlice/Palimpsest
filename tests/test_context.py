@@ -53,7 +53,11 @@ check("per call: the paragraphs before and after go whole", before in per and af
 check("per call: the translation of the paragraph before goes, marked as not to repeat",
       "ITS TRANSLATION SO FAR" in per and "Önceki paragrafın çevirisi." in per)
 check("per call: the memory pairs are labelled by language", "English: Marlow climbed" in per and "Turkish: Marlow fener" in per)
-check("per call: the segment comes last", per.rstrip().endswith(text))
+check("per call: the segment comes last, then only the line asking for the translation alone",
+      per.rstrip().endswith("SEGMENT:\n" + text + "\n\nWrite only the translation of the SEGMENT: no explanations, no notes, "
+                                                   "no comments on markers or quotes."), per[-300:])
+check("per call: each context section says context only, no comments",
+      per.count("DO NOT COMMENT") == 4, per.count("DO NOT COMMENT"))
 check("per call: no translation before, no section", "ITS TRANSLATION" not in server.build_per_call("English", "Turkish", text, before, after, []))
 
 # mechanical Turkish typography
@@ -64,6 +68,41 @@ check("typography: single quotes inside as ‘ ’, an apostrophe between letter
 check("typography: three dots one character; a quote after a dash or a bracket opens",
       T('Bekle... —"Hayır" (\'belki\')') == "Bekle… —“Hayır” (‘belki’)", T('Bekle... —"Hayır" (\'belki\')'))
 check("typography: footnote labels and plain text untouched", T("Bir not[^b1-2] burada.") == "Bir not[^b1-2] burada.")
+
+# the context mode: "eski" unless the project asks for "yeni"
+d = {"text": text, "before": before, "after": after, "memory": pairs, "before_tr": "Önceki paragrafın çevirisi.",
+     "terms": terms, "index": 4}
+_, _, eski = server.build_translation_call(d, text, {"type": "para"})
+_, _, yeni = server.build_translation_call({**d, "context": "yeni"}, text, {"type": "para"})
+check("context: the default is the old one (edges of 220 characters, no translation before)",
+      "ITS TRANSLATION" not in eski and before not in eski and "…" in eski and "ITS TRANSLATION" in yeni)
+check("context, old: the last 4 approved pairs BEFORE the paragraph, cut to 80 characters",
+      "Marlow climbed the stairs of the lighthouse with the lantern keeper. => Marlow fener" in eski
+      and "Bread and butter" not in eski, eski[:600])
+
+# a note of the model's in the answer: asked once more; a second note stays with a warning
+answers, logged = [], []
+def fake_call(provider, model, system_text, standing, per_call, effort="off", max_tokens=8192):
+    return answers.pop(0), 0.01, {"input": 1, "output": 1}
+server.providers.call = fake_call
+req = {"text": "The dog slept by the fire.", "target_lang": "Turkish"}
+answers[:] = ["⟦⟧ No markers here.\n\nKöpek ateşin yanında uyudu.", "Köpek ateşin yanında uyudu."]
+final, cost, _, warns = server.translate_request(req, lambda t, c: logged.append(c))
+check("model note: asked once more, the clean answer kept, both calls paid and logged",
+      final == "Köpek ateşin yanında uyudu." and abs(cost - 0.02) < 1e-9 and len(logged) == 2 and not warns, (final, warns))
+answers[:] = ["Note: kept the quotes.\nKöpek uyudu.", "Note: kept the quotes again.\nKöpek uyudu."]
+final, cost, _, warns = server.translate_request(req)
+check("model note: twice, then left in with a warning (no third call)",
+      not answers and any("notu" in w for w in warns), warns)
+answers[:] = ["Köpek ateşin yanında uyudu."]
+check("model note: a clean answer is one call", server.translate_request(req)[1] == 0.01)
+
+# the note check itself: the fixture the editor's metaLeak() is tested on too
+import json as _json
+import segtypes
+for c in _json.load(open(os.path.join(HERE, "leak_fixture.json"), encoding="utf-8")):
+    check("model note: %s %r" % ("caught" if c["leak"] else "not a note", c["translation"][:40]),
+          bool(segtypes.meta_leak(c["source"], c["translation"])) == c["leak"])
 
 import shutil
 shutil.rmtree(HOME, ignore_errors=True)
