@@ -224,10 +224,11 @@ def _call_anthropic(client, model, system_text, standing_context, per_call_text,
     )
     text = "".join(b.text for b in resp.content if b.type == "text").strip()
     u = resp.usage
-    input_tokens = getattr(u, "input_tokens", 0) or 0
+    # input_tokens is already the uncached remainder (the prompt is input + cache_read + cache_write); subtracting
+    # the cache counts again dropped the per-call part (paragraph, neighbours, memory) from the log and the cost
+    non_cached = getattr(u, "input_tokens", 0) or 0
     cache_read = getattr(u, "cache_read_input_tokens", 0) or 0
     cache_write = getattr(u, "cache_creation_input_tokens", 0) or 0
-    non_cached = max(0, input_tokens - cache_read - cache_write)
     output_tokens = getattr(u, "output_tokens", 0) or 0
     return text, {
         "input": non_cached, "output": output_tokens,

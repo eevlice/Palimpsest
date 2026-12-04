@@ -89,5 +89,17 @@ check("haiku 5.5 can still run with thinking disabled", seen["extra_body"] == {"
 P._call_anthropic(C, "claude-opus-5", "s", "", "u", "off", 4096)
 check("legacy opus 5 keeps thinking disabled at effort off", seen["extra_body"] == {"thinking": {"type": "disabled"}})
 
+class C2:
+    class messages:
+        @staticmethod
+        def create(**kw):
+            return O(content=[O(type="text", text="x")], stop_reason="end_turn",
+                     usage=O(input_tokens=400, output_tokens=200, cache_read_input_tokens=1500, cache_creation_input_tokens=0))
+_, tk = P._call_anthropic(C2, "claude-opus-5-5", "s", "standing", "u", "low", 4096)
+check("anthropic usage: input_tokens is the uncached part as reported, not minus the cache counts",
+      (tk["input"], tk["cache_read"], tk["cache_write"]) == (400, 1500, 0), tk)
+check("...so the uncached part is billed", abs(P.compute_cost("anthropic", "claude-opus-5-5", tk) - (400 * 4 + 1500 * 0.2 + 200 * 20) / 1e6) < 1e-9,
+      P.compute_cost("anthropic", "claude-opus-5-5", tk))
+
 print("FAILED %d" % failed if failed else "ALL PASS")
 sys.exit(1 if failed else 0)
