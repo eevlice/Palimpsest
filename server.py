@@ -1003,6 +1003,40 @@ def clean_glossary():
         return jsonify({"error": f"Cleanup failed: {e}"}), 500
 
 
+def build_translation_call(d, text, src_type):
+    """The three parts of one paragraph's translation request, from the payload the editor sends (what
+    /translate_simple and scripts/compare_context.py both send): the system text, the standing context (cached), the
+    per-call part (not cached). text: the segment as to_prompt gives it."""
+    src, tgt = d.get("source_lang", "English"), d.get("target_lang", "Turkish")
+    system_text = (
+        f"You are a professional literary translator from {src} into {tgt}. "
+        f"Translate within the book's context. Follow all rules and the term sheet exactly. "
+        f"Markers like \u27e61\u27e7 stand for footnote references: keep each one exactly as "
+        f"written, right after the word it belongs to."
+    )
+    if src_type["type"] == "table":
+        # a markdown table: the structure must come back unchanged (from_model compares rows and columns)
+        system_text += (" The text to translate is a markdown table: translate only the text inside the cells. "
+                        "Keep every | character, every row, the |---| separator row and the empty cells exactly "
+                        "as they are; do not add or remove rows or columns.")
+    if src_type["type"] == "verse" or (src_type["type"] == "epigraph" and "\n" in text):
+        # a poem: from_model warns when its lines come back as one
+        system_text += (" The text to translate is verse: keep it in lines, one line of the translation per "
+                        "line break; the number of lines may differ where the translation needs it, but never "
+                        "run the poem together into a single line.")
+    standing = build_standing_context(
+        d.get("synopsis", ""), d.get("terms", ""),
+        d.get("rules", ""), segtypes.strip_block(d.get("style_sample", "") or ""))
+    per_call = build_per_call(
+        src, tgt, text,
+        segtypes.strip_for_context(d.get("before", "") or ""),
+        segtypes.strip_for_context(d.get("after", "") or ""),
+        d.get("memory", ""),
+        segtypes.strip_for_context(d.get("before_tr", "") or ""),
+        d.get("terms", ""))
+    return system_text, standing, per_call
+
+
 @app.route("/translate_simple", methods=["POST"])
 def translate_simple():
     """Single-pass translation with prompt caching."""
@@ -1020,33 +1054,7 @@ def translate_simple():
     if not keys.get_key(provider):
         return jsonify({"error": f"No API key for {provider}. Add one from Settings."}), 500
     try:
-        system_text = (
-            f"You are a professional literary translator from {src} into {tgt}. "
-            f"Translate within the book's context. Follow all rules and the term sheet exactly. "
-            f"Markers like \u27e61\u27e7 stand for footnote references: keep each one exactly as "
-            f"written, right after the word it belongs to."
-        )
-        if src_type["type"] == "table":
-            # a markdown table: the structure must come back unchanged (from_model compares rows and columns)
-            system_text += (" The text to translate is a markdown table: translate only the text inside the cells. "
-                            "Keep every | character, every row, the |---| separator row and the empty cells exactly "
-                            "as they are; do not add or remove rows or columns.")
-        if src_type["type"] == "verse" or (src_type["type"] == "epigraph" and "\n" in text):
-            # a poem: from_model warns when its lines come back as one
-            system_text += (" The text to translate is verse: keep it in lines, one line of the translation per "
-                            "line break; the number of lines may differ where the translation needs it, but never "
-                            "run the poem together into a single line.")
-        standing = build_standing_context(
-            d.get("synopsis", ""), d.get("terms", ""),
-            d.get("rules", ""), segtypes.strip_block(d.get("style_sample", "") or ""))
-        per_call = build_per_call(
-            src, tgt, text,
-            segtypes.strip_for_context(d.get("before", "") or ""),
-            segtypes.strip_for_context(d.get("after", "") or ""),
-            d.get("memory", ""),
-            segtypes.strip_for_context(d.get("before_tr", "") or ""),
-            d.get("terms", ""))
-
+        system_text, standing, per_call = build_translation_call(d, text, src_type)
         result, cost, tokens = providers.call(
             provider, model, system_text, standing, per_call, effort=effort)
         spending.log_call(project_id, project_name, provider, model, effort, tokens, cost)
