@@ -49,5 +49,21 @@ check('suggestion: gone once ignored', correctionSuggestions(P).length === 0);
 P.ignoredSugs = []; P.drafts = [null, null, null, null];
 check('suggestion: paragraphs written by hand (no draft) teach nothing', correctionSuggestions(P).length === 0);
 
+// the free quality measure: approved as drafted, and how much was changed (characters), per chapter
+global.segType = s => /^# /.test(s) ? {type: 'heading', level: 1} : {type: 'para'};
+eval([fn('charDist'), fn('qualityMetrics')].join('\n') + '\nObject.assign(global,{charDist,qualityMetrics});');
+check('edit distance: one letter changed is 1, nothing changed 0', charDist('kitap', 'katap') === 1 && charDist('aynı', 'aynı') === 0);
+const Q = {
+  segments: ['# One', 'a', 'b', '# Two', 'c', 'd'],
+  drafts:   [null, 'Bir cümle.', 'İki cümle.', null, 'Üç cümle.', 'Dört.'],
+  finals:   ['# Bir', 'Bir cümle.', 'İki cümleler.', '# İki', 'Üç cümle.', 'Dört.'],
+  approved: [true, true, true, true, true, false],
+};
+const m = qualityMetrics(Q);
+check('metrics: approved paragraphs with a draft count; headings and unapproved ones do not', m.total.n === 3, m.total);
+check('metrics: the share approved as drafted', Math.abs(m.total.unedited_rate - 2 / 3) < 1e-9, m.total);
+check('metrics: per chapter, by level-1 heading', m.chapters.map(c => c.title + ':' + c.n).join() === 'One:2,Two:1', m.chapters);
+check('metrics: the average edit is distance over length', Math.abs(m.chapters[0].edit_avg - (0 + 3 / 13) / 2) < 1e-9, m.chapters[0]);
+
 console.log(failed ? 'FAILED ' + failed : 'ALL PASS');
 process.exit(failed ? 1 : 0);

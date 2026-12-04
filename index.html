@@ -288,6 +288,9 @@
   .export-menu button{font-family:'Spline Sans Mono',monospace;font-size:11px;letter-spacing:.04em;text-align:left;padding:9px 12px;
     background:none;border:0;border-bottom:1px solid var(--rule);color:var(--ink);cursor:pointer;}
   .export-menu button:last-child{border-bottom:0;}
+  .export-menu .em-line{font-family:'Spline Sans Mono',monospace;font-size:10px;letter-spacing:.04em;color:var(--ink-soft);
+    padding:9px 12px 4px;}
+  .export-menu .em-line:empty{display:none;}
   .export-menu button:hover{color:var(--pencil);}
   .img-line{grid-column:1 / -1;font-family:'Spline Sans Mono',monospace;font-size:11px;letter-spacing:.06em;
     text-transform:uppercase;color:var(--ink-soft);}
@@ -3329,10 +3332,49 @@ $('export').onclick=(e)=>{
   menu.style.left=r.left+'px'; menu.style.top=(r.bottom+6)+'px';
   menu.classList.toggle('hidden');
   menu.querySelectorAll('button').forEach(b=>{ b.onclick=()=>{ menu.classList.add('hidden'); exportAs(b.dataset.mode); }; });
+  const m=qualityMetrics(P).total;
+  $('export-metrics').textContent=m.n?`Düzeltmesiz onay %${Math.round(100*m.unedited_rate)} · ort. düzeltme %${Math.round(100*m.edit_avg)} · ${m.n} paragraf`:'';
 };
 document.addEventListener('click',e=>{ const m=document.getElementById('export-menu'); if(m&&!m.contains(e.target)) m.classList.add('hidden'); });
+// ================================================================
+// QUALITY, FREE: how much the model's drafts were corrected before approval, per chapter
+// ================================================================
+function charDist(a,b){                       // character-level edit distance (Levenshtein), two rows
+  a=a.slice(0,4000); b=b.slice(0,4000);
+  let prev=new Array(b.length+1), cur=new Array(b.length+1);
+  for(let j=0;j<=b.length;j++) prev[j]=j;
+  for(let i=1;i<=a.length;i++){
+    cur[0]=i;
+    for(let j=1;j<=b.length;j++) cur[j]=Math.min(prev[j]+1,cur[j-1]+1,prev[j-1]+(a[i-1]===b[j-1]?0:1));
+    [prev,cur]=[cur,prev];
+  }
+  return prev[b.length];
+}
+// approved paragraphs with a model draft: the share approved as drafted, and the average edit (distance / length),
+// for the book and each chapter (a level-1 heading starts one)
+function qualityMetrics(p){
+  const row=title=>({title,n:0,unedited:0,edit:0});
+  const total=row(''), chapters=[]; let ch=row('Başlangıç');
+  (p.segments||[]).forEach((s,i)=>{
+    const t=segType(s);
+    if(t.type==='heading'&&t.level===1){ if(ch.n) chapters.push(ch); ch=row(s.replace(/^#+\s*/,'').replace(/\s*\{\.[a-z]+\}\s*$/,'')); }
+    const d=p.drafts&&p.drafts[i], f=p.finals&&p.finals[i];
+    if(!p.approved[i]||!d||f==null) return;
+    const e=charDist(d,f)/Math.max(d.length,f.length,1);
+    for(const r of [ch,total]){ r.n++; r.unedited+=(d===f); r.edit+=e; }
+  });
+  if(ch.n) chapters.push(ch);
+  const out=r=>({title:r.title,n:r.n,unedited_rate:r.n?r.unedited/r.n:0,edit_avg:r.n?r.edit/r.n:0});
+  return {total:out(total),chapters:chapters.map(out)};
+}
+
 async function exportAs(mode){
   if(mode==='md') return exportMarkdown();
+  if(mode==='metrics'){
+    const blob=new Blob([JSON.stringify(Object.assign({project:P.name},qualityMetrics(P)),null,1)],{type:'application/json'});
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=P.name.replace(/[^a-z0-9]+/gi,'_')+'.olculer.json';a.click();
+    return;
+  }
   const base=P.name.replace(/[^a-z0-9]+/gi,'_')+'.'+P.target_lang.toLowerCase()+(mode==='redaksiyon'?'.redaksiyon':'');
   const body=mode==='redaksiyon'
     ?{mode, name:base, rows:P.segments.map((s,i)=>Object.assign({src:s, tgt:exportText([s],[P.finals[i]])},hasPageRef(i)?{comment:PAGE_REF_NOTE}:{}))}
@@ -3368,4 +3410,6 @@ function exportMarkdown(){
   <button data-mode="word">Word — yalnızca çeviri</button>
   <button data-mode="redaksiyon">Word — redaksiyon kopyası (kaynak | çeviri)</button>
   <button data-mode="md">Markdown</button>
+  <div class="em-line" id="export-metrics"></div>
+  <button data-mode="metrics">Ölçüler — JSON</button>
 </div>
