@@ -3083,26 +3083,27 @@ $('jump-last2').onclick=jumpToLastTranslated;
 // ================================================================
 // Neighbour for the "preceding/following text" context: the nearest segment
 // that is not a footnote.
-function neighborText(i,dir){
+function neighborIndex(i,dir){
   for(let j=i+dir;j>=0&&j<P.segments.length;j+=dir){
     const ty=typeOf(j).type;
-    if(ty!=='footnote'&&ty!=='image') return P.segments[j];
+    if(ty!=='footnote'&&ty!=='image') return j;
   }
-  return '';
+  return -1;
 }
-function memoryPairs(uptoIndex){
-  // Walk backward from the current paragraph so "earlier" means the nearest
-  // approved neighbors, not whichever 6 paragraphs happened to be approved
-  // first in the book - those go stale the moment you're 200 paragraphs past
-  // them. Kept short (4 pairs, 80 chars each): this is a consistency nudge,
-  // not a translation memory dump.
+function neighborText(i,dir){ const j=neighborIndex(i,dir); return j<0?'':P.segments[j]; }
+function memoryPairs(i){
+  // Every approved pair but this paragraph's own, [index, source, translation]: the server picks the few that share
+  // terms and names with it (pick_memory), whole, within a budget.
   const pairs=[];
-  for(let j=uptoIndex-1;j>=0&&pairs.length<4;j--){
-    if(P.approved[j]&&P.finals[j]&&typeOf(j).type!=='image'){
-      pairs.push([P.segments[j],P.finals[j]]);
-    }
+  for(let j=0;j<P.segments.length;j++){
+    if(j!==i&&P.approved[j]&&P.finals[j]&&!['image','footnote'].includes(typeOf(j).type)) pairs.push([j,P.segments[j],P.finals[j]]);
   }
-  return pairs.reverse();
+  return pairs;
+}
+// the translation of the paragraph before, approved or a draft: the model goes on from it
+function beforeTranslation(i){
+  const j=neighborIndex(i,-1);
+  return j>=0&&P.finals[j]?P.finals[j]:'';
 }
 
 window.writeSeg=(i)=>{
@@ -3135,7 +3136,7 @@ window.runSeg=async(i)=>{
     source_lang:P.source_lang,target_lang:P.target_lang,
     synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_sample:P.style,
     text:P.segments[i],before:neighborText(i,-1),
-    after:neighborText(i,1),memory:memoryPairs(i)};
+    after:neighborText(i,1),before_tr:beforeTranslation(i),memory:memoryPairs(i)};
   try{
     const res=await fetch('/translate_simple',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});

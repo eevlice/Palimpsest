@@ -266,48 +266,95 @@ def build_standing_context(synopsis, terms, rules, style_sample):
     return "\n\n".join(parts) if parts else "(no project context provided)"
 
 
-def _edge_snippet(text, chars, from_end):
-    """A short excerpt from a neighboring paragraph, for flow context only -
-    it's never translated, so word-perfect boundaries don't matter, but this
-    trims to the nearest whitespace instead of slicing mid-word. Sent uncached
-    on every call, so full neighboring paragraphs (some run 1-2k chars) were
-    pure waste for what's just meant to convey "what came right before/after"."""
-    if len(text) <= chars:
-        return text
-    if from_end:
-        cut = text[-chars:]
-        sp = cut.find(" ")
-        return ("…" + cut[sp + 1:]) if sp != -1 else ("…" + cut)
-    cut = text[:chars]
-    sp = cut.rfind(" ")
-    return (cut[:sp] + "…") if sp != -1 else (cut + "…")
+# the memory's budget: about 600 tokens of earlier approved pairs, whole (no pair is cut)
+MEMORY_CHARS = 2400
+MEMORY_PAIRS = 4
+STOPWORDS = set("""a an the and or but if then than that this these those there their they them he she it its his her
+him we us our you your i me my of to in on at by for with from into onto over under about as is are was were be been
+being have has had do does did not no so such can could would should will shall may might must also just very more most
+what which who whom whose when where why how all any each every some other another one two only own same too out up down
+off again once here because while until after before during through between against""".split())
+WORD = re.compile(r"[A-Za-z][A-Za-z'’-]+")
 
 
-def _memory_text(memory):
-    """memory arrives either as the old pre-joined string or as a list of
-    [source, final] pairs. For pairs, both sides lose their markers and refs
-    before being cut to 80 characters (cutting first could split a [^ref])."""
-    if isinstance(memory, str):
-        return memory
-    lines = []
-    for pair in memory or []:
+def _features(text, terms):
+    """what makes two paragraphs share a subject: the glossary's source terms in it (weight 3), names (a capitalised
+    word not opening a sentence, 2), longer content words (1)"""
+    feats = {}
+    low = text.lower()
+    for t in terms:
+        if re.search(r"(?<![\w])" + re.escape(t.lower()) + r"(?![\w])", low):
+            feats[t.lower()] = 3
+    words = WORD.findall(text)
+    for k, w in enumerate(words):
+        lw = w.lower().strip("'’-")
+        if lw in STOPWORDS:
+            continue
+        # (a name at a sentence's start counts as a name where it is seen elsewhere; the weight is the highest seen)
+        if w[0].isupper() and k and not re.search(r"[.!?:]\s*$", text[:text.find(w)]):
+            feats[lw] = max(feats.get(lw, 0), 2)
+        elif len(lw) >= 5:
+            feats[lw] = max(feats.get(lw, 0), 1)
+    return feats
+
+
+def glossary_sources(terms):
+    """the source sides of the term sheet ("src = tgt" lines), wrapping quotes and backticks off"""
+    out = []
+    for line in (terms or "").splitlines():
+        if "=" in line:
+            src = line.split("=", 1)[0].strip().strip("`'\"“”‘’").strip()
+            if src:
+                out.append(src)
+    return out
+
+
+def pick_memory(text, pairs, terms="", limit=MEMORY_PAIRS, budget=MEMORY_CHARS):
+    """The earlier approved translations most worth showing for this paragraph: the ones sharing glossary terms,
+    names and content words with it, whole, at most `limit` and `budget` characters in all; where nothing is
+    shared, the nearest approved ones before it (the voice goes on). pairs: [index, source, final] (or the old
+    [source, final]). Returns [(source, final)] in book order."""
+    glos = glossary_sources(terms)
+    mine = _features(text, glos)
+    rows = []
+    for k, p in enumerate(pairs or []):
         try:
-            s, f = pair
+            idx, src, fin = (p if len(p) == 3 else (k, p[0], p[1]))
         except (TypeError, ValueError):
             continue
-        s, f = segtypes.strip_for_context(s or ""), segtypes.strip_for_context(f or "")
-        if s and f:
-            lines.append(s[:80] + " => " + f[:80])
-    return "\n".join(lines)
+        src, fin = segtypes.strip_for_context(src or ""), segtypes.strip_for_context(fin or "")
+        if not src or not fin:
+            continue
+        theirs = _features(src, glos)
+        score = sum(w for f, w in mine.items() if f in theirs)
+        rows.append((score, idx, src, fin))
+    # most shared first; between equals, the nearer (a later index: pairs come from before and after the paragraph)
+    rows.sort(key=lambda r: (-r[0], -r[1]))
+    chosen, used = [], 0
+    for score, idx, src, fin in rows:
+        if len(chosen) >= limit:
+            break
+        size = len(src) + len(fin)
+        if used + size > budget:
+            continue
+        chosen.append((idx, src, fin))
+        used += size
+    return [(s, f) for _, s, f in sorted(chosen)]
 
 
-def build_per_call(src, tgt, text, before, after, memory):
-    """The part that changes per paragraph — NOT cached."""
-    memory = _memory_text(memory)
+def build_per_call(src, tgt, text, before, after, memory, before_tr="", terms=""):
+    """The part that changes per paragraph - NOT cached: the most relevant earlier approved translations, the whole
+    paragraph before (its source and, when there is one, its translation so far), the whole paragraph after, and the
+    paragraph to translate."""
+    if isinstance(memory, str):                      # an old client's pre-joined memory
+        mem = memory
+    else:
+        mem = "\n\n".join(f"{src}: {s}\n{tgt}: {f}" for s, f in pick_memory(text, memory, terms))
     parts = []
-    if memory: parts.append(f"EARLIER APPROVED TRANSLATIONS (match these):\n{memory}")
-    if before: parts.append(f"PRECEDING TEXT (context only, do NOT translate):\n{_edge_snippet(before, 220, from_end=True)}")
-    if after: parts.append(f"FOLLOWING TEXT (context only, do NOT translate):\n{_edge_snippet(after, 220, from_end=False)}")
+    if mem: parts.append(f"EARLIER APPROVED TRANSLATIONS OF RELATED PASSAGES (match their terms and voice):\n{mem}")
+    if before: parts.append(f"PRECEDING TEXT (context only, do NOT translate):\n{before}")
+    if before_tr: parts.append(f"ITS TRANSLATION SO FAR (continue from it in voice and terms; do NOT repeat it):\n{before_tr}")
+    if after: parts.append(f"FOLLOWING TEXT (context only, do NOT translate):\n{after}")
     parts.append(
         f"Translate ONLY the SEGMENT below into {tgt}. "
         f"Follow the brief, term sheet, rules, and style. "
@@ -977,7 +1024,9 @@ def translate_simple():
             src, tgt, text,
             segtypes.strip_for_context(d.get("before", "") or ""),
             segtypes.strip_for_context(d.get("after", "") or ""),
-            d.get("memory", ""))
+            d.get("memory", ""),
+            segtypes.strip_for_context(d.get("before_tr", "") or ""),
+            d.get("terms", ""))
 
         result, cost, tokens = providers.call(
             provider, model, system_text, standing, per_call, effort=effort)
