@@ -298,6 +298,25 @@ def _features(text, terms):
     return feats
 
 
+def turkish_typography(t):
+    """Mechanical, no model: straight double quotes become “ ”, straight single quotes ‘ ’ (an apostrophe between
+    letters, "İstanbul'da", becomes ’), three dots one … . A quote opens at a text's start or after a space, an
+    opening bracket, a dash or another opening quote; otherwise it closes."""
+    t = t.replace("...", "…")
+    out = []
+    for k, ch in enumerate(t):
+        prev = t[k - 1] if k else ""
+        nxt = t[k + 1] if k + 1 < len(t) else ""
+        opening = not prev or prev.isspace() or prev in "([{—–‘“/"
+        if ch == '"':
+            out.append("“" if opening else "”")
+        elif ch == "'":
+            out.append("’" if prev.isalnum() and nxt.isalnum() else "‘" if opening else "’")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def glossary_sources(terms):
     """the source sides of the term sheet ("src = tgt" lines), wrapping quotes and backticks off"""
     out = []
@@ -1033,6 +1052,8 @@ def translate_simple():
         spending.log_call(project_id, project_name, provider, model, effort, tokens, cost)
 
         final, warnings = segtypes.from_model(result, text, ref_labels, src_type)
+        if d.get("typography", True) and tgt.lower().startswith(("turk", "türk")):
+            final = turkish_typography(final)
         return jsonify({
             "final": final, "cost": cost,
             "tokens": tokens, "warnings": warnings

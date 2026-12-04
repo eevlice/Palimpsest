@@ -298,6 +298,15 @@
   .seg-warn{grid-column:1 / -1;font-family:'Spline Sans Mono',monospace;font-size:11px;
     color:var(--pencil);margin-top:-8px;}
   .seg-warn:empty{display:none;}
+  .sug-bar{font-family:'Spline Sans Mono',monospace;font-size:11px;letter-spacing:.04em;color:var(--ink-soft);
+    border-bottom:1px solid var(--rule);padding:8px 2px;margin-bottom:10px;}
+  .sug-bar:empty{display:none;}
+  .sug-bar b{font-weight:500;color:var(--ink);}
+  .sug-bar button{font:inherit;background:none;border:0;color:var(--pencil);cursor:pointer;padding:0 0 0 12px;}
+  .sug-bar button.quiet{color:var(--ink-soft);}
+  .typo-opt{display:flex;gap:8px;align-items:center;justify-content:flex-start;font-family:'Spline Sans Mono',monospace;
+    font-size:11px;letter-spacing:.02em;text-transform:none;}
+  .typo-opt input{width:auto;flex:none;margin:0;accent-color:var(--ink);}
   .review-warn{margin-top:14px;font-family:'Spline Sans Mono',monospace;font-size:11px;
     color:var(--pencil);white-space:pre-line;}
   .review-warn:empty{display:none;}
@@ -789,6 +798,7 @@
     <div class="drawer hidden" id="drawer-rules">
       <label>Kurallar — katı kısıtlamalar, satır satır</label>
       <textarea id="d-rules" class="mono-sm" style="min-height:90px;"></textarea>
+      <label class="typo-opt"><input type="checkbox" id="d-typo"> Tırnak ve üç nokta Türkçe dizilsin (“ ” ‘ ’ …)</label>
     </div>
     <div class="drawer hidden" id="drawer-brief">
       <label>Özet</label><textarea id="d-syn" style="min-height:80px;"></textarea>
@@ -808,6 +818,7 @@
           <button class="wn-btn" id="next-win">Sonraki →</button>
           <button class="wn-resume" id="jump-last"></button>
         </div>
+        <div class="sug-bar" id="sug-bar"></div>
         <div id="segments"></div>
         <div class="window-nav" style="margin-top:28px;">
           <button class="wn-btn" id="prev-win2">← Önceki</button>
@@ -2266,6 +2277,10 @@ function autoGrow(el){
 function normalizeProject(p){
   // Ensure all parallel arrays exist and are the right length.
   const n = p.segments ? p.segments.length : 0;
+  // the model's first draft of each paragraph, kept to learn from the corrections (null: none, or written by hand)
+  if(!Array.isArray(p.drafts) || p.drafts.length!==n) p.drafts = new Array(n).fill(null);
+  if(!Array.isArray(p.ignoredSugs)) p.ignoredSugs = [];
+  if(p.typography===undefined) p.typography = true;
   if(!Array.isArray(p.finals) || p.finals.length!==n)
     p.finals = new Array(n).fill(null);
   if(!Array.isArray(p.approved) || p.approved.length!==n)
@@ -2301,7 +2316,10 @@ function enterWorkspace(){
     [['d-rules','rules'],['d-syn','synopsis'],['d-style','style']].forEach(([el,key])=>{
       $(el).oninput=()=>{P[key]=$(el).value;queueSave();};
     });
+    $('d-typo').checked=P.typography!==false;
+    $('d-typo').onchange=()=>{P.typography=$('d-typo').checked;queueSave();};
   }catch(e){}
+  try{ renderSugBar(); }catch(e){}
   // Wire glossary drawer buttons safely
   try{
     renderChips();
@@ -2734,7 +2752,7 @@ function executeMerge(){
   // snapshot for undo (single-level — overrides any prior undo)
   P._undo={
     type:'merge', index:a,
-    segments:P.segments.slice(), finals:P.finals.slice(),
+    segments:P.segments.slice(), finals:P.finals.slice(), drafts:P.drafts.slice(),
     approved:P.approved.slice(), segMeta:P.segMeta.slice(), segCost:Object.assign({},P.segCost||{})
   };
   // join b's text into a with a space, then remove b
@@ -2742,6 +2760,7 @@ function executeMerge(){
   P.segMeta[a]=mergeMeta(P.segMeta[a],P.segMeta[b]);
   P.segments.splice(b,1);
   P.finals.splice(b,1);
+  P.drafts.splice(b,1);
   P.approved.splice(b,1);
   P.segMeta.splice(b,1);
   // reindex segCost: keys > b shift down by 1
@@ -2901,6 +2920,7 @@ window.mergeDown=(i)=>{
     firstLen:P.segments[i].length,
     segments:P.segments.slice(),
     finals:P.finals.slice(),
+    drafts:P.drafts.slice(),
     approved:P.approved.slice(),
     segMeta:P.segMeta.slice(),
     segCost:Object.assign({},P.segCost||{})
@@ -2910,6 +2930,7 @@ window.mergeDown=(i)=>{
   P.segMeta[i]=mergeMeta(P.segMeta[i],P.segMeta[i+1]);
   P.segments.splice(i+1,1);
   P.finals.splice(i+1,1);
+  P.drafts.splice(i+1,1);
   P.approved.splice(i+1,1);
   P.segMeta.splice(i+1,1);
   // shift segCost keys above i+1 down by one
@@ -2929,6 +2950,7 @@ window.undoMerge=()=>{
   if(!P._undo||P._undo.type!=='merge') return;
   P.segments=P._undo.segments;
   P.finals=P._undo.finals;
+  P.drafts=P._undo.drafts||new Array(P._undo.segments.length).fill(null);
   P.approved=P._undo.approved;
   P.segMeta=P._undo.segMeta||new Array(P._undo.segments.length).fill(null);
   P.segCost=P._undo.segCost;
@@ -3136,14 +3158,14 @@ window.runSeg=async(i)=>{
     source_lang:P.source_lang,target_lang:P.target_lang,
     synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_sample:P.style,
     text:P.segments[i],before:neighborText(i,-1),
-    after:neighborText(i,1),before_tr:beforeTranslation(i),memory:memoryPairs(i)};
+    after:neighborText(i,1),before_tr:beforeTranslation(i),memory:memoryPairs(i),typography:P.typography!==false};
   try{
     const res=await fetch('/translate_simple',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
     const data=await res.json();
     if(!res.ok){btn.disabled=false;btn.textContent='Retry';
       area.insertAdjacentHTML('beforeend',`<div class="err">${esc(data.error)}</div>`);return;}
-    P.cost+=data.cost;P.finals[i]=data.final;P.approved[i]=false;
+    P.cost+=data.cost;P.finals[i]=data.final;P.drafts[i]=data.final;P.approved[i]=false;
     if(!P.segCost)P.segCost={};
     P.segCost[i]=data.cost;
     if(!P.segEffort)P.segEffort={};
@@ -3166,13 +3188,81 @@ window.runSeg=async(i)=>{
     area.insertAdjacentHTML('beforeend',`<div class="err">Server unreachable.</div>`);}
 };
 
+// ================================================================
+// LEARNING FROM CORRECTIONS: the model's first draft against the approved text
+// ================================================================
+const SUG_MIN=2;            // the same change in this many paragraphs or more is a suggestion
+const EN_STOP=new Set('the and that with this from have they their there which would could should about into than then them what when were been being because these those other while after before over under also just very more most some such only your our his her its'.split(' '));
+function trLower(s){ return s.replace(/I/g,'ı').replace(/İ/g,'i').toLowerCase(); }
+function wordTokens(s){ return (s||'').match(/[\p{L}\p{N}]+(?:['’][\p{L}]+)?|[^\s\p{L}\p{N}]/gu)||[]; }
+// word-level difference: the runs where the draft's words were replaced by others, [[draft words],[final words]]
+function diffRuns(a,b){
+  const n=a.length,m=b.length,L=Array.from({length:n+1},()=>new Int32Array(m+1));
+  for(let i=n-1;i>=0;i--) for(let j=m-1;j>=0;j--) L[i][j]=a[i]===b[j]?L[i+1][j+1]+1:Math.max(L[i+1][j],L[i][j+1]);
+  const runs=[]; let i=0,j=0,del=[],ins=[];
+  const flush=()=>{ if(del.length||ins.length) runs.push([del,ins]); del=[];ins=[]; };
+  while(i<n||j<m){
+    if(i<n&&j<m&&a[i]===b[j]){ flush(); i++;j++; }
+    else if(j<m&&(i>=n||L[i][j+1]>=L[i+1][j])){ ins.push(b[j]); j++; }
+    else { del.push(a[i]); i++; }
+  }
+  flush();
+  return runs;
+}
+// changes made again and again when approving: "pratik → alışkanlık", with the English word the paragraphs share
+function correctionSuggestions(p){
+  const by=new Map();
+  (p.segments||[]).forEach((s,i)=>{
+    const d=p.drafts&&p.drafts[i], f=p.finals&&p.finals[i];
+    if(!p.approved[i]||!d||!f||d===f) return;
+    const seen=new Set();
+    for(const [del,ins] of diffRuns(wordTokens(d).map(trLower),wordTokens(f).map(trLower))){
+      if(!del.length||!ins.length||del.length>3||ins.length>3) continue;
+      const from=del.join(' '),to=ins.join(' '),key=from+' → '+to;
+      if(from===to||seen.has(key)) continue;
+      seen.add(key);
+      if(!by.has(key)) by.set(key,{key,from,to,segs:[]});
+      by.get(key).segs.push(i);
+    }
+  });
+  const rules=p.rules||'';
+  const out=[];
+  for(const x of by.values()){
+    if(x.segs.length<SUG_MIN||(p.ignoredSugs||[]).includes(x.key)||rules.includes('«'+x.from+'» yerine «'+x.to+'»')) continue;
+    // the English word every one of these paragraphs has, the rarest in the book
+    const words=x.segs.map(i=>new Set((p.segments[i].toLowerCase().match(/[a-z][a-z'-]{3,}/g)||[]).filter(w=>!EN_STOP.has(w))));
+    const common=[...words[0]].filter(w=>words.every(s=>s.has(w)));
+    const freq=w=>p.segments.filter(s=>s.toLowerCase().includes(w)).length;
+    x.en=common.sort((a,b)=>freq(a)-freq(b))[0]||'';
+    out.push(x);
+  }
+  return out.sort((a,b)=>b.segs.length-a.segs.length);
+}
+function renderSugBar(){
+  const bar=$('sug-bar'); if(!bar) return;
+  const s=correctionSuggestions(P)[0];
+  bar.innerHTML=s?`<b>${esc(s.en?s.en+': ':'')}${esc(s.from)} → ${esc(s.to)}</b> · ${s.segs.length} düzeltmende
+    <button onclick="addSugRule()">Kurala ekle</button><button class="quiet" onclick="ignoreSug()">Yoksay</button>`:'';
+}
+window.addSugRule=()=>{
+  const s=correctionSuggestions(P)[0]; if(!s) return;
+  const line='«'+s.from+'» yerine «'+s.to+'» kullan'+(s.en?' ('+s.en+')':'')+'.';
+  P.rules=(P.rules?P.rules.replace(/\s*$/,'')+'\n':'')+line;
+  if($('d-rules')) $('d-rules').value=P.rules;
+  renderSugBar();queueSave();
+};
+window.ignoreSug=()=>{
+  const s=correctionSuggestions(P)[0]; if(!s) return;
+  P.ignoredSugs.push(s.key); renderSugBar();queueSave();
+};
+
 window.approveSeg=(i)=>{
   const ed=$('edit-'+i);if(ed)P.finals[i]=ed.value;
   P.approved[i]=true;
   $('seg-'+i).classList.add('done');
   const btn=$('seg-'+i).querySelector('.seg-btn.approve');
   if(btn){btn.classList.add('on');btn.title='Onaylandı';}
-  updateProgress();renderRail();queueSave();
+  updateProgress();renderRail();renderSugBar();queueSave();
 };
 
 // ================================================================

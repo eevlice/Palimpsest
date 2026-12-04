@@ -66,9 +66,10 @@ const old = { id: 'p_1', name: 'Eski', source_lang: 'English', target_lang: 'Tur
 const before = JSON.stringify(old);
 const normalized = api.normalizeProject(JSON.parse(before));
 const added = Object.keys(normalized).filter(k => !(k in JSON.parse(before)));
-const { segMeta: _sm, ...rest } = normalized;
-check('old project: normalizeProject adds only segMeta (all null) and changes nothing else',
-  added.join() === 'segMeta' && _sm.every(x => x === null) && JSON.stringify(rest) === before, added);
+const { segMeta: _sm, drafts: _dr, ignoredSugs: _ig, typography: _ty, ...rest } = normalized;
+check('old project: normalizeProject adds only segMeta and drafts (all null), no ignored suggestions, typography on; changes nothing else',
+  added.sort().join() === 'drafts,ignoredSugs,segMeta,typography' && _sm.every(x => x === null) && _dr.length === 3 && _dr.every(x => x === null)
+  && _ig.length === 0 && _ty === true && JSON.stringify(rest) === before, added);
 check('old project: every segment is a paragraph', old.segments.every(s => api.segType(s).type === 'para'));
 
 // helpers on a typed project

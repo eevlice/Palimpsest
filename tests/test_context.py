@@ -56,6 +56,15 @@ check("per call: the memory pairs are labelled by language", "English: Marlow cl
 check("per call: the segment comes last", per.rstrip().endswith(text))
 check("per call: no translation before, no section", "ITS TRANSLATION" not in server.build_per_call("English", "Turkish", text, before, after, []))
 
+# mechanical Turkish typography
+T = server.turkish_typography
+check("typography: straight double quotes open and close as “ ”", T('O "evet" dedi.') == "O “evet” dedi.", T('O "evet" dedi.'))
+check("typography: single quotes inside as ‘ ’, an apostrophe between letters as ’",
+      T("“Bana 'git' dedi,” İstanbul'da.") == "“Bana ‘git’ dedi,” İstanbul’da.", T("“Bana 'git' dedi,” İstanbul'da."))
+check("typography: three dots one character; a quote after a dash or a bracket opens",
+      T('Bekle... —"Hayır" (\'belki\')') == "Bekle… —“Hayır” (‘belki’)", T('Bekle... —"Hayır" (\'belki\')'))
+check("typography: footnote labels and plain text untouched", T("Bir not[^b1-2] burada.") == "Bir not[^b1-2] burada.")
+
 import shutil
 shutil.rmtree(HOME, ignore_errors=True)
 print("FAILED %d" % failed if failed else "ALL PASS")
