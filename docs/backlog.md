@@ -44,6 +44,10 @@ Agreed, not built yet. Short items; add new ones here, remove them when they shi
 - **Merge selection colour** clashes with the rail's "buradasın" red.
 - **Tables**: the search highlight disappears; a line break inside a cell turns into a space.
 - **Export from the project list**: the format choices the workspace has.
+- **Review screen, API errors on "Onayla ve başla"** (next round, small): a 401 shows one Turkish line instead of the raw
+  error ("Anthropic anahtarı geçersiz. Anahtarı güncelle") with a link that opens the key window without leaving the
+  screen; once the key is saved, the setup is tried again on the same screen. Other API errors (quota, network) get a
+  short Turkish line too.
 - **Truncation check in /translate_simple**: a cut-off answer is not caught.
 - **Part role inside a project**: "Kısım" (and "Dipnot", "Son not") are review-screen roles only; the editor's role
   menu has no note role (it would need a callout to tie the note to) and no part role (it would need {.kisim} /
