@@ -1854,7 +1854,27 @@ function refMismatch(i){
   if(f.includes('\u27e6')) return 'Çeviride çözülmemiş ⟦n⟧ işareti kaldı';
   return '';
 }
-function updateSegWarn(i){ const el=$('warn-'+i); if(el) el.textContent=refMismatch(i)||tableMismatch(i); }
+// Glossary check: a source term is in the paragraph but its translation is not in the translation. Turkish adds
+// suffixes and softens the last consonant (kitap → kitabı), so each word of the target is looked for by its stem at a
+// word start; a target with variants (a / b, a; b) counts when any of them is there.
+let _glossCache={terms:null,list:[]};
+function glossTerms(){
+  if(_glossCache.terms!==P.terms) _glossCache={terms:P.terms,list:parseTerms(P.terms).filter(t=>t.src&&t.tgt)};
+  return _glossCache.list;
+}
+function tgtStem(w){ return w.length<=3?w:w.slice(0,Math.max(3,w.length-2)); }
+function tgtPresent(tr,tgt){
+  const low=trLower(tr);
+  return tgt.replace(/\([^)]*\)/g,'').split(/\s*[\/;]\s*|\s+(?:or|veya|ya da)\s+/).map(v=>v.trim()).filter(Boolean).some(v=>
+    trLower(v).split(/\s+/).every(w=>new RegExp('(^|[^\\p{L}\\p{N}])'+tgtStem(w).replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),'u').test(low)));
+}
+function glossMissing(i){
+  const tr=P.finals[i]; if(!tr||!tr.trim()) return '';
+  const miss=glossTerms().filter(t=>findSpans(P.segments[i],t.src).length&&!tgtPresent(tr,t.tgt));
+  if(!miss.length) return '';
+  return 'Sözlük: '+miss.slice(0,2).map(t=>t.src+' → '+t.tgt).join(' · ')+(miss.length>2?' · +'+(miss.length-2):'')+' çeviride yok';
+}
+function updateSegWarn(i){ const el=$('warn-'+i); if(el) el.textContent=refMismatch(i)||tableMismatch(i)||glossMissing(i); }
 
 // ================================================================
 // TABLES: a markdown table segment is drawn as a real table; its translation is edited cell by cell and saved as
