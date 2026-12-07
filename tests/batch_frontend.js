@@ -33,12 +33,15 @@ function check(name, cond, extra) {
 }
 
 const code = `
-let P=null, winStart=0, GLOSS_FILTER=null; const WIN=10; const window={};
+let P=null, winStart=0, GLOSS_FILTER=null, MERGE_MODE=false; const WIN=10; const window={};
+${line('let MERGE_SEL=')}
+${line('const selActive=')}
+${line('const handEdited=')}
 ${line('const BATCH_PARALLEL=')}
 ${line('let BATCH=')}
 ${line('const BATCH_ERR=')}
 const LOG={calls:[], groups:[], groupBad:{}, group:false, starts:[], active:0, maxActive:0, fail:{}, delay:5, warned:[]};
-function typeOf(i){ return /^!\\[/.test(P.segments[i])?{type:'image'}:/^# /.test(P.segments[i])?{type:'heading',level:1}:{type:'para'}; }
+function typeOf(i){ return /^!\\[/.test(P.segments[i])?{type:'image'}:/^\\|/.test(P.segments[i])?{type:'table'}:/^# /.test(P.segments[i])?{type:'heading',level:1}:{type:'para'}; }
 function computeSections(segs){ const starts=segs.map((s,i)=>/^# /.test(s)?i:-1).filter(i=>i>=0), n=segs.length;
   const secs=starts.map((st,k)=>({start:st,end:k+1<starts.length?starts[k+1]:n})); const secOf=new Int32Array(n);
   secs.forEach((s,k)=>{ for(let i=s.start;i<s.end;i++) secOf[i]=k; }); return {secs,secOf}; }
@@ -51,8 +54,8 @@ async function fetchTranslation(i,model,effort){
   const f=LOG.fail[t]; if(f&&f.n-->0) throw new Error(f.msg);
   return {final:'TR '+t, cost:0.01, tokens:{}};
 }
-async function fetchGroup(idx,model,effort){
-  const ts=idx.map(i=>P.segments[i]); LOG.calls.push('G:'+ts.join('|')); LOG.groups.push(idx.slice());
+async function fetchGroup(idx,model,effort,together){
+  const ts=idx.map(i=>P.segments[i]); LOG.calls.push('G:'+ts.join('|')); LOG.groups.push(idx.slice()); LOG.together=!!together;
   LOG.active++; LOG.starts.push(LOG.active); LOG.maxActive=Math.max(LOG.maxActive,LOG.active);
   await new Promise(r=>setTimeout(r,LOG.delay)); LOG.active--;
   if(LOG.groupDown) throw new Error('overloaded');
@@ -61,10 +64,10 @@ async function fetchGroup(idx,model,effort){
 function stripMarker(s){ return s.replace(/^#+ /,''); }
 function neighborText(i,dir){ const j=i+dir; return j<0||j>=P.segments.length?'':P.segments[j]; }
 function memoryPairs(i){ return []; }
-function showTranslation(){} function updateProgress(){} function renderRail(){} function queueSave(){}
+function showTranslation(){} function updateProgress(){} function renderRail(){} function queueSave(){} function updateRail(){} function renderWindow(){}
 function updateSegWarn(i){ LOG.warned.push(i); } function closeBatchBar(){} function railGoto(){}
-const $=id=>({classList:{toggle(){},add(){},remove(){}},innerHTML:'',set disabled(v){}});
-${['needsTranslation', 'batchTargets', 'batchEffort', 'batchIndex', 'batchMs', 'fmtDuration', 'applyTranslation', 'groupable', 'batchJobs', 'batchGroup', 'batchOne', 'batchLabel', 'updateBatchUI'].map(fn).join('\n')}
+const $=id=>id.startsWith('seg-')?null:({classList:{toggle(){},add(){},remove(){}},innerHTML:'',set disabled(v){},set textContent(v){},contains(){return false}});
+${['needsTranslation', 'batchTargets', 'batchEffort', 'batchIndex', 'batchMs', 'fmtDuration', 'applyTranslation', 'groupable', 'batchJobs', 'batchGroup', 'batchOne', 'batchLabel', 'updateBatchUI', 'trPoss', 'togetherJobs', 'clearForRedo'].map(fn).join('\n')}
 ${line('const NIGHT_PART=')}
 ${line('let NIGHT_PICK=')}
 ${line('const nightModel=')}
@@ -72,10 +75,11 @@ ${line('const nightActive=')}
 ${['nightWaves', 'nightLabel'].map(fn).join('\n')}
 const realGroupable=groupable; groupable=i=>LOG.group?realGroupable(i):false;   // off for the one-by-one tests
 ${line('const GROUP_MAX=')}
+${line('const TOGETHER_MAX=')}
 ${line('const batchStep=')}
 ${block('window.startBatch=')}
 ${block('window.stopBatch=')}
-return {LOG, setP:p=>{P=p}, getP:()=>P, setWin:v=>{winStart=v}, batch:()=>BATCH, err:()=>BATCH_ERR,
+return {LOG, setSel:a=>{MERGE_SEL=a}, getSel:()=>MERGE_SEL, trPoss, setP:p=>{P=p}, getP:()=>P, setWin:v=>{winStart=v}, batch:()=>BATCH, err:()=>BATCH_ERR,
   batchTargets, batchJobs, nightWaves, nightLabel, setNight:n=>{NIGHT=n}, nightActive, batchEffort, batchMs, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch};`;
 const api = new Function(code)();
 
@@ -187,6 +191,58 @@ function project(n) {
   api.setNight({pid: 'p_t', status: 'running'});
   check('night: a running night blocks a second batch', api.nightActive());
   api.setNight(null);
+
+  check('night: before the first answers, no 0 / n', api.nightLabel({status: 'running', wave: 1, done: 0, total: 52, cost: 0})
+        === 'GECE ÇEVİRİSİ · ilk sonuçlar bekleniyor (genelde 2–6 dk)');
+
+  // re-translation: which paragraphs a mode takes
+  P = project(12); api.setP(P); api.setWin(0);
+  P.finals[1] = 'Taslak.'; P.drafts[1] = 'Taslak.';
+  P.finals[2] = 'Onaylı.'; P.drafts[2] = 'Onaylı.'; P.approved[2] = true;
+  P.finals[3] = 'Elle düzeltildi.'; P.drafts[3] = 'Model taslağı.';
+  P.segments[4] = '![Bir görsel](fig.png)';
+  check('modes: new = untranslated, drafts adds the unapproved, all adds the approved; never an image',
+        api.batchTargets('page').join() === '0,5,6,7,8,9' && api.batchTargets('page', 'drafts').join() === '0,1,3,5,6,7,8,9'
+        && api.batchTargets('page', 'all').join() === '0,1,2,3,5,6,7,8,9', [api.batchTargets('page', 'drafts'), api.batchTargets('page', 'all')]);
+  const poss = [12, 3, 50, 4, 1, 6, 100, 9, 40, 10, 2, 1000, 1148];
+  check('counts with their suffix', poss.map(api.trPoss).join(' ')
+        === "12'si 3'ü 50'si 4'ü 1'i 6'sı 100'ü 9'u 40'ı 10'u 2'si 1.000'i 1.148'i", poss.map(api.trPoss).join(' '));
+  api.LOG.calls.length = 0; api.LOG.fail = {};
+  await api.startBatch('page', 'all');
+  check('re-translate all: the approved and the hand-corrected are overwritten, as drafts',
+        P.finals[2] === 'TR Paragraph number 2.' && !P.approved[2] && P.finals[3] === 'TR Paragraph number 3.' && P.drafts[3] === P.finals[3]
+        && api.LOG.calls.length === 9, P.finals);
+  // stopped: only the paragraphs whose call started lost their old text
+  P = project(30); P.finals = P.segments.map(t => 'Eski ' + t); P.drafts = P.finals.slice(); api.setP(P); api.setWin(0);
+  api.LOG.calls.length = 0; api.LOG.delay = 20;
+  const redoRun = api.startBatch('rest', 'drafts');
+  await new Promise(r => setTimeout(r, 30));
+  api.stopBatch(); await redoRun; api.LOG.delay = 5;
+  check('re-translate stopped: the rest keep their old text', P.finals.filter(f => f && f.startsWith('TR ')).length === 4
+        && P.finals.filter(f => f && f.startsWith('Eski ')).length === 26, P.finals.filter(f => f && f.startsWith('Eski ')).length);
+
+  // a selection translated together: runs next to each other, any length, up to 12 or ~3.000 output tokens
+  P = project(40); for (let k = 0; k < 40; k++) if (k % 10 === 0) P.segments[k] = 'Paragraph number ' + k + '.';
+  P.segments[24] = 'A long paragraph ' + 'word '.repeat(600);                // ~1.500 output tokens alone
+  P.segments[25] = 'A long paragraph ' + 'word '.repeat(600);
+  P.segments[26] = 'Another ' + 'word '.repeat(200);
+  P.segments[31] = '![Bir görsel](fig.png)';
+  P.segments[33] = '| a | b |';
+  api.setP(P);
+  api.setSel([35].concat(Array.from({length: 14}, (_, k) => k + 1), [20, 24, 25, 26, 33, 34]));   // 35 first: book order is the job's
+  const tj = api.batchJobs(api.batchTargets('sel'), 'x', 'p_t', true);
+  check('together: book order, at most 12, a gap, the token cap and a table break a run',
+        tj.map(span).join(' ') === '1-12 13-14 20 24 25-26 33 34-35' && tj[0].together, tj.map(span));
+  P = project(6); P.finals[2] = 'Onaylı.'; P.approved[2] = true; api.setP(P); api.setSel([1, 2, 3]);
+  api.LOG.calls.length = 0; api.LOG.groups.length = 0; api.LOG.together = false; api.LOG.groupBad = {};
+  await api.startBatch('sel', 'all');
+  check('together: one call, the approved one overwritten, the selection let go',
+        api.LOG.calls.length === 1 && api.LOG.together && P.finals[2] === 'TRG Paragraph number 2.' && api.getSel().length === 0, api.LOG.calls);
+  P = project(6); P.finals[2] = 'Onaylı.'; P.approved[2] = true; api.setP(P); api.setSel([1, 2, 3]);
+  api.LOG.calls.length = 0;
+  await api.startBatch('sel', 'new');
+  check('together, skip: the translated one is left, the two others go alone (not next to each other)',
+        P.finals[2] === 'Onaylı.' && api.LOG.calls.join('|') === 'Paragraph number 1.|Paragraph number 3.', api.LOG.calls);
 
   console.log(failed ? 'FAILED ' + failed : 'ALL PASS');
   process.exit(failed ? 1 : 0);

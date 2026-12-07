@@ -80,6 +80,13 @@ r = client.post("/translate_group", json={**body, "texts": raws + ["word " * 50]
 check("route: a long paragraph in the group is refused", r.status_code == 400)
 r = client.post("/translate_group", json={**body, "texts": raws[:1]})
 check("route: one paragraph is not a group", r.status_code == 400)
+long_one = "She said " + "word " * 80 + "and left."
+r = client.post("/translate_group", json={**body, "together": True, "texts": raws + [long_one]})
+check("route, together (a selection): a long paragraph goes too", r.status_code == 200, r.get_json())
+r = client.post("/translate_group", json={**body, "together": True, "texts": ["Line %d." % k for k in range(13)]})
+check("route, together: at most 12 paragraphs", r.status_code == 400)
+r = client.post("/translate_group", json={**body, "together": True, "texts": raws + ["| a | b |\n|---|---|\n| c | d |"]})
+check("route, together: never a table or a verse", r.status_code == 400)
 
 # the estimate: a group call counts as its paragraphs for the cost, and stays out of the duration
 open(spending.LOG_FILE, "w").close()

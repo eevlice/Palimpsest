@@ -1049,13 +1049,16 @@ def finish_answer(d, raw_text, result, text, ref_labels, src_type):
 GROUP_MAX = 8
 GROUP_WORDS = 40                     # source words; shorter paragraphs may go with their neighbours
 GROUP_TYPES = ("para", "heading", "footnote", "blockquote")   # no special instructions in the system text
+TOGETHER_MAX = 12                    # paragraphs the translator picked to go together (dialogue): any length
 GROUP_MARK = re.compile(r"^[ \t]*\[\[(\d+)\]\][ \t]*$", re.M)
 
 
-def groupable(raw_text):
+def groupable(raw_text, together=False):
+    """together: picked by the translator, so any length (the editor keeps a call's output near ~3.000 tokens)."""
     raw_text = (raw_text or "").strip()
+    words = len(segtypes.strip_marker(raw_text).split())
     return (segtypes.seg_type(raw_text)["type"] in GROUP_TYPES
-            and 0 < len(segtypes.strip_marker(raw_text).split()) < GROUP_WORDS)
+            and 0 < words and (together or words < GROUP_WORDS))
 
 
 def _length_odd(src, out):
@@ -1163,13 +1166,15 @@ def translate_simple():
 @app.route("/translate_group", methods=["POST"])
 def translate_group():
     """Short paragraphs of a batch translation in one call (group_answers). d["texts"]: the paragraphs in book order;
-    before/after/memory as for one paragraph (of the first and the last). Never retried here: a paragraph whose
-    answer does not check out comes back with an error and the editor translates it on its own."""
+    before/after/memory as for one paragraph (of the first and the last). d["together"]: paragraphs the translator
+    selected to go together, of any length, up to TOGETHER_MAX. Never retried here: a paragraph whose answer does
+    not check out comes back with an error and the editor translates it on its own."""
     d = request.get_json()
     provider, model = parse_model_key(d.get("model"))
     raws = [t for t in (d.get("texts") or []) if (t or "").strip()]
     effort = d.get("effort", "off")
-    if not 2 <= len(raws) <= GROUP_MAX or not all(groupable(r) for r in raws):
+    together = bool(d.get("together"))
+    if not 2 <= len(raws) <= (TOGETHER_MAX if together else GROUP_MAX) or not all(groupable(r, together) for r in raws):
         return jsonify({"error": "Not a group of short paragraphs."}), 400
     if not keys.get_key(provider):
         return jsonify({"error": f"No API key for {provider}. Add one from Settings."}), 500

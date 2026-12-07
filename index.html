@@ -177,7 +177,7 @@
   .ws-layout.rail-closed{grid-template-columns:1fr;}
   .ws-layout.rail-closed .rail{display:none;}
   /* ---- rail "4E": the whole book as one flow; headings are squares with a clipped corner. One ink in three steps + one accent. ---- */
-  .rail{--r-ink:#2B2A26;--r-mid:#A39C8E;--r-pale:#E1D9C8;--r-here:#A0412D;--r-soft:#6F695C;--r-2nd:#4F4A40;--r-bar:#E6DFD1;
+  .rail{--r-sel:#3F6151;--r-ink:#2B2A26;--r-mid:#A39C8E;--r-pale:#E1D9C8;--r-here:#A0412D;--r-soft:#6F695C;--r-2nd:#4F4A40;--r-bar:#E6DFD1;
     position:sticky;top:18px;max-height:calc(100vh - 36px);display:flex;flex-direction:column;box-sizing:border-box;
     width:180px;padding:0;font-family:'Sofia Sans Condensed','Arial Narrow',sans-serif;font-size:13px;color:var(--r-ink);}
   /* "you are here" bar: fixed 100px whatever it holds, never moves the squares below it */
@@ -207,7 +207,8 @@
   .mx.s-a{background:var(--r-ink);}
   .mx.s-t{background:var(--r-mid);}
   .mx.s-p{background:var(--r-pale);}
-  .mx.here,.mx.msel{background:var(--r-here);}
+  .mx.msel{background:var(--r-sel);}
+  .mx.here{background:var(--r-here);}
   .wn-btn{font-family:'Spline Sans Mono',monospace;font-size:11px;letter-spacing:.08em;
     text-transform:uppercase;border:1px solid var(--rule);background:none;color:var(--ink-soft);
     padding:0 12px;height:30px;box-sizing:border-box;cursor:pointer;
@@ -232,6 +233,7 @@
   .tr-confirm{display:flex;align-items:center;gap:18px;font-family:'Spline Sans Mono',monospace;font-size:11px;
     letter-spacing:.04em;color:var(--ink);padding:0 0 12px;margin-bottom:10px;border-bottom:1px solid var(--rule);}
   .tr-confirm span{flex:0 1 auto;} .tr-confirm a{color:var(--pencil);}
+  .tr-confirm .tr-scope[aria-pressed="true"]{color:var(--ink);text-decoration:underline;text-underline-offset:3px;}
   .tr-confirm button{padding:0;} .tr-confirm button:hover{color:var(--ink);} .tr-confirm .tr-go{color:var(--pencil);}
   .tr-stop{border:1px solid var(--rule);padding:4px 10px;color:var(--pencil);}
   .tr-stop:hover{border-color:var(--pencil);}
@@ -854,7 +856,7 @@
           <span class="wn-label" id="win-label"></span>
           <button class="wn-btn" id="next-win">Sonraki →</button>
           <span class="tr-group"><button class="wn-btn" id="tr-page" onclick="askBatch('page')">BU SAYFAYI ÇEVİR</button><button class="wn-btn tr-more" id="tr-more" onclick="openBatchMenu(event)" title="Bu bölüm · kitabın kalanı" aria-label="Diğer kapsamlar"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
-            <div class="tr-menu hidden" id="tr-menu"><button onclick="askBatch('section')">BU BÖLÜM</button><button onclick="askBatch('rest')">KİTABIN KALANI</button><button class="tr-night" id="tr-night" onclick="toggleNightPick(event)" aria-pressed="false">GECE MODU · YARI FİYAT</button></div></span>
+            <div class="tr-menu hidden" id="tr-menu"><button onclick="askBatch('section')">BU BÖLÜM</button><button onclick="askBatch('rest')">KİTABIN KALANI</button><button class="tr-night" id="tr-night" onclick="toggleNightPick(event)" aria-pressed="false">GECE MODU · YARI FİYAT</button><button onclick="askRedo()">YENİDEN ÇEVİR…</button></div></span>
           <button class="wn-resume" id="jump-last"></button>
         </div>
         <div class="tr-confirm hidden" id="tr-confirm"></div>
@@ -1166,7 +1168,7 @@ function refreshProjects(){
   });
 }
 function openProject(pid){
-  fetch('/project/'+encodeURIComponent(pid)).then(r=>r.json()).then(d=>{P=normalizeProject(d);NIGHT=null;enterWorkspace();nightPoll();});
+  fetch('/project/'+encodeURIComponent(pid)).then(r=>r.json()).then(d=>{P=normalizeProject(d);NIGHT=null;MERGE_SEL=[];SEL_ANCHOR=null;enterWorkspace();nightPoll();});
 }
 function renameProject(p){
   const name=prompt('Rename this book:',p.name);if(name===null)return;const t=name.trim();if(!t)return;
@@ -2601,7 +2603,27 @@ function railGoto(i){
   if(window.innerWidth<=760) closeRailMobile();
 }
 $('rail-items').addEventListener('click',e=>{
-  const c=e.target.closest('[data-idx]'); if(c) railGoto(+c.dataset.idx);
+  const c=e.target.closest('[data-idx]'); if(!c) return;
+  if(!MERGE_MODE&&(e.shiftKey||e.metaKey||e.ctrlKey)){ e.preventDefault(); pickClick(+c.dataset.idx,e.shiftKey); return; }
+  railGoto(+c.dataset.idx);
+});
+const selActive=()=>!MERGE_MODE&&MERGE_SEL.length>0;
+function pickClick(i,run){
+  if(typeOf(i).type==='image') return;
+  if(run&&SEL_ANCHOR!==null){
+    const [a,b]=[Math.min(SEL_ANCHOR,i),Math.max(SEL_ANCHOR,i)], have=new Set(MERGE_SEL);
+    for(let k=a;k<=b;k++) if(typeOf(k).type!=='image') have.add(k);
+    MERGE_SEL=[...have];
+  }else{
+    const pos=MERGE_SEL.indexOf(i);
+    if(pos>=0) MERGE_SEL.splice(pos,1); else MERGE_SEL.push(i);
+  }
+  SEL_ANCHOR=i;
+  updateRail(); updateBatchUI();
+}
+function clearSelection(){ if(!MERGE_SEL.length||MERGE_MODE) return; MERGE_SEL=[]; SEL_ANCHOR=null; updateRail(); updateBatchUI(); }
+document.addEventListener('keydown',e=>{
+  if(e.key==='Escape'&&selActive()&&!e.target.matches('input,textarea,select')) clearSelection();
 });
 // open / closed: hides the column; the toolbar button stays where it is
 function applyRailOpen(){
@@ -2759,14 +2781,16 @@ function getSegEffort(i){
 // MERGE MODE: select any two untranslated paragraphs to merge
 // ================================================================
 let MERGE_MODE=false;
-let MERGE_SEL=[];   // up to 2 indices
+// the paragraph selection: merge mode picks two (untranslated); outside it Cmd/Ctrl-click in the rail adds or
+// removes one, Shift-click a run from the last pick, for translating together (BİRLİKTE ÇEVİR)
+let MERGE_SEL=[], SEL_ANCHOR=null;
 
 function toggleMergeMode(){
   MERGE_MODE=!MERGE_MODE;
   MERGE_SEL=[];
   $('btn-merge-mode').classList.toggle('active',MERGE_MODE);
   $('merge-confirm-bar').innerHTML='';
-  renderRail();
+  renderRail(); updateBatchUI();
   if(MERGE_MODE){
     $('merge-confirm-bar').innerHTML=
       '<div class="merge-confirm" style="color:var(--ink-soft);">Select two paragraphs in the rail to merge — untranslated only.</div>';
@@ -3343,13 +3367,29 @@ window.runSeg=async(i)=>{
 // ================================================================
 const BATCH_PARALLEL=3;
 function needsTranslation(i){ return (P.finals[i]===null||P.finals[i]===undefined)&&typeOf(i).type!=='image'; }
-function batchTargets(scope){
+// mode: 'new' the untranslated; 'drafts' those and the unapproved translations; 'all' every translation, approved too
+function batchTargets(scope,mode='new'){
   const n=P.segments.length; let idx=[];
   if(scope==='page') idx=GLOSS_FILTER?GLOSS_FILTER.indices.slice():Array.from({length:Math.max(0,Math.min(winStart+WIN,n)-winStart)},(_,k)=>winStart+k);
   else if(scope==='section'){ const {secs,secOf}=computeSections(P.segments,P.name), sec=secs[secOf[Math.min(winStart,n-1)]];
     for(let i=sec.start;i<sec.end;i++) idx.push(i); }
+  else if(scope==='sel') idx=MERGE_SEL.filter(i=>i<n).sort((a,b)=>a-b);
   else for(let i=0;i<n;i++) idx.push(i);
-  return idx.filter(needsTranslation);
+  return idx.filter(i=>needsTranslation(i)||(mode!=='new'&&typeOf(i).type!=='image'&&(mode==='all'||!P.approved[i])));
+}
+// changed by hand after the model's draft
+const handEdited=i=>P.drafts[i]!=null&&P.finals[i]!=null&&P.finals[i]!==P.drafts[i];
+// a count with its possessive suffix, as read aloud: 1'i, 2'si, 3'ü, 6'sı, 10'u, 40'ı, 100'ü
+function trPoss(n){
+  const ones=['ı','i','si','ü','ü','i','sı','si','i','u'], tens=['','u','si','u','ı','si','ı','i','i','ı'];
+  let suf;
+  if(n===0) suf='ı';
+  else if(n%10) suf=ones[n%10];
+  else if(n%100) suf=tens[(n%100)/10];
+  else if(n%1000) suf='ü';
+  else if(n%1000000) suf='i';
+  else suf='u';
+  return n.toLocaleString('tr-TR')+"'"+suf;
 }
 // the model and effort a paragraph off screen would be translated with: the project's model, its own effort if set
 function batchEffort(i,model){
@@ -3378,26 +3418,56 @@ window.openBatchMenu=(e)=>{
   e.stopPropagation(); const m=$('tr-menu'); m.classList.toggle('hidden');
   const nb=$('tr-night'); if(nb){ nb.classList.toggle('hidden',!nightModel(P.model)); nb.setAttribute('aria-pressed',String(NIGHT_PICK&&nightModel(P.model))); }
 };
-window.askBatch=async(scope)=>{
+// scope: page, section, rest, sel (the selection, translated together); mode as for batchTargets, given once the
+// translator has chosen to re-translate. Without a mode: the untranslated; when there are none, the two
+// re-translation choices; for a selection with translated paragraphs in it, overwrite or skip them.
+window.askBatch=async(scope,mode)=>{
   $('tr-menu').classList.add('hidden');
   if(BATCH.running||nightActive()) return;
-  if(NIGHT_PICK&&scope!=='page'&&nightModel(P.model)) return askNight(scope);
-  const list=batchTargets(scope), bar=$('tr-confirm');
-  const where={page:'Bu sayfada',section:'Bu bölümde',rest:'Kitapta'}[scope];
-  if(!list.length){ bar.innerHTML=`<span>${where} çevrilmemiş paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`; bar.classList.remove('hidden'); return; }
+  if(scope==='page'&&selActive()) scope='sel';
+  if(!mode&&NIGHT_PICK&&(scope==='section'||scope==='rest')&&nightModel(P.model)) return askNight(scope);
+  const bar=$('tr-confirm'), show=h=>{ bar.innerHTML=h; bar.classList.remove('hidden'); };
+  if(!mode){
+    const fresh=batchTargets(scope), all=batchTargets(scope,'all');
+    if(scope==='sel'&&all.length>fresh.length) return show(`<span>${all.length} paragraf · ${trPoss(all.length-fresh.length)} zaten çevrili</span>`+
+      `<button class="tr-go" onclick="askBatch('sel','all')">Üzerine yaz</button>`+
+      (fresh.length?`<button onclick="askBatch('sel','new')">Atla</button>`:'')+`<button onclick="closeBatchBar()">Vazgeç</button>`);
+    if(!fresh.length) return show(redoChoices(scope,false));
+    mode='new';
+  }
+  const list=batchTargets(scope,mode);
+  if(!list.length) return show(`<span>Çevrilecek paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`);
   let est={cost:null,ms:10000};
   try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(P.model))).json(); }catch(e){}
   const cost=est.cost!=null?` · tahmini $${(est.cost*list.length).toFixed(2)}`:'';
-  bar.innerHTML=`<span>${list.length} paragraf${cost} · ${fmtDuration(batchMs(batchJobs(list,P.model,P.id).length,est.ms))}</span>`+
-    `<button class="tr-go" onclick="startBatch('${scope}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`;
-  bar.classList.remove('hidden');
+  const ok=list.filter(i=>P.finals[i]!=null&&P.approved[i]).length, hand=list.filter(handEdited).length;
+  const lost=mode==='new'?[]:[ok&&`${trPoss(ok)} onaylı`,hand&&`${trPoss(hand)} elle düzeltilmiş`].filter(Boolean);
+  show(`<span>${list.length} paragraf${lost.length?' · '+lost.join(', '):''}${cost} · ${fmtDuration(batchMs(batchJobs(list,P.model,P.id,scope==='sel').length,est.ms))}</span>`+
+    `<button class="tr-go" onclick="startBatch('${scope}','${mode}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`);
+};
+// the two re-translation choices for a scope; from the menu with the scopes to pick from in front
+function redoChoices(scope,scopes){
+  const drafts=batchTargets(scope,'drafts').length, all=batchTargets(scope,'all').length;
+  const pick=scopes?(selActive()?[['sel',`Seçim (${MERGE_SEL.length})`]]:[]).concat([['page','Bu sayfa'],['section','Bu bölüm'],['rest','Kitap']])
+    .map(([k,l])=>`<button class="tr-scope" aria-pressed="${k===scope}" onclick="askRedo('${k}')">${l}</button>`).join(''):'';
+  if(!all) return pick+`<span>Çevrilecek paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`;
+  return pick+(drafts?`<button class="tr-go" onclick="askBatch('${scope}','drafts')">Taslakları yeniden çevir (${drafts})</button>`:'')+
+    `<button${drafts?'':' class="tr-go"'} onclick="askBatch('${scope}','all')">Hepsini yeniden çevir (${all})</button><button onclick="closeBatchBar()">Vazgeç</button>`;
+}
+window.askRedo=(scope)=>{
+  $('tr-menu').classList.add('hidden');
+  if(BATCH.running||nightActive()) return;
+  const bar=$('tr-confirm');
+  bar.innerHTML=redoChoices(scope||(selActive()?'sel':'page'),true); bar.classList.remove('hidden');
 };
 window.closeBatchBar=()=>{ $('tr-confirm').classList.add('hidden'); };
-window.startBatch=async(scope)=>{
+window.startBatch=async(scope,mode='new')=>{
   closeBatchBar();
   if(BATCH.running||nightActive()) return;
   const model=P.model, pid=P.id;
-  const list=batchTargets(scope), jobs=batchJobs(list,model,pid);
+  const list=batchTargets(scope,mode), jobs=batchJobs(list,model,pid,scope==='sel');
+  if(mode!=='new') jobs.forEach(j=>{ j.redo=true; });
+  if(scope==='sel'){ MERGE_SEL=[]; SEL_ANCHOR=null; updateRail(); }
   BATCH={running:true,stop:false,total:list.length,done:0,cost:0,failed:[]};
   updateBatchUI();
   let next=0;
@@ -3446,7 +3516,21 @@ function groupable(i){
 }
 // the batch's calls in book order: a run of short paragraphs, next to each other in the book and with the same
 // effort, becomes one group of up to GROUP_MAX; everything else goes alone
-function batchJobs(list,model,pid){
+const TOGETHER_MAX=12, TOGETHER_TOKENS=3000, OUT_PER_WORD=2.5;   // a Turkish translation's tokens per source word, roughly
+function togetherJobs(list,pid){
+  const jobs=[]; let cur=null;
+  const close=()=>{ if(cur) jobs.push(cur.items.length>1?{items:cur.items,pid,together:true}:{...cur.items[0],pid}); cur=null; };
+  for(const i of list){
+    const words=stripMarker(P.segments[i]).trim().split(/\s+/).filter(Boolean).length, out=words*OUT_PER_WORD;
+    if(!GROUP_TYPES.includes(typeOf(i).type)){ close(); jobs.push({i,src:P.segments[i],pid}); continue; }
+    if(cur&&cur.last===i-1&&cur.items.length<TOGETHER_MAX&&cur.out+out<=TOGETHER_TOKENS){ cur.items.push({i,src:P.segments[i]}); cur.last=i; cur.out+=out; continue; }
+    close(); cur={items:[{i,src:P.segments[i]}],last:i,out};
+  }
+  close();
+  return jobs;
+}
+function batchJobs(list,model,pid,together){
+  if(together) return togetherJobs(list,pid);
   const jobs=[]; let cur=null;
   const close=()=>{ if(cur) jobs.push(cur.items.length>1?{items:cur.items,pid}:{...cur.items[0],pid}); cur=null; };
   for(const i of list){
@@ -3459,12 +3543,12 @@ function batchJobs(list,model,pid){
   close();
   return jobs;
 }
-async function fetchGroup(idx,model,effort){
+async function fetchGroup(idx,model,effort,together){
   const first=idx[0], last=idx[idx.length-1];
   const payload={model,effort,id:P.id,name:P.name,source_lang:P.source_lang,target_lang:P.target_lang,
     synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_examples:P.styleExamples,
     texts:idx.map(i=>P.segments[i]),before:neighborText(first,-1),after:neighborText(last,1),
-    memory:memoryPairs(first),typography:P.typography!==false};
+    memory:memoryPairs(first),typography:P.typography!==false,together:!!together};
   let res,data;
   try{
     res=await fetch('/translate_group',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -3483,7 +3567,7 @@ async function batchGroup(job,model){
   if(live.length<2){ for(const it of live) await batchOne(it,model); updateBatchUI(); return; }
   const effort=batchEffort(live[0].i,model);
   let data=null;
-  try{ data=await fetchGroup(live.map(it=>it.i),model,effort); BATCH.cost+=data.cost; }catch(e){}
+  try{ data=await fetchGroup(live.map(it=>it.i),model,effort,job.together); BATCH.cost+=data.cost; }catch(e){}
   const redo=[];
   live.forEach((it,k)=>{
     const r=data&&data.results&&data.results[k];
@@ -3500,7 +3584,18 @@ async function batchGroup(job,model){
   for(const it of redo) if(!BATCH.stop) await batchOne(it,model); else BATCH.done++;
   updateBatchUI();
 }
-const batchStep=(job,model)=>job.items?batchGroup(job,model):batchOne(job,model);
+// re-translation: the old text goes when the paragraph's call starts (no copy is kept); a stopped run leaves the rest
+function clearForRedo(job){
+  let shown=false;
+  for(const it of job.items||[job]){
+    const i=batchIndex({...it,pid:job.pid});
+    if(i<0) continue;
+    P.finals[i]=null; P.drafts[i]=null; P.approved[i]=false;
+    if($('seg-'+i)) shown=true;
+  }
+  if(shown&&!$('segments').contains(document.activeElement)) renderWindow();
+}
+const batchStep=(job,model)=>{ if(job.redo) clearForRedo(job); return job.items?batchGroup(job,model):batchOne(job,model); };
 window.stopBatch=()=>{
   if(nightActive()) return stopNight();
   if(BATCH.running){ BATCH.stop=true; updateBatchUI(); }
@@ -3509,7 +3604,7 @@ window.stopBatch=()=>{
 // ---- night mode: the batch as Anthropic Message Batches (server /night/*), half price, answers within the hour as a
 // rule. Waves: each section's next part of NIGHT_PART paragraphs goes in the same batch; the next wave when its
 // answers are in. The run lives on the server, so a closed app or a sleeping computer goes on where it stopped.
-const NIGHT_PART=10, NIGHT_POLL=60000;
+const NIGHT_PART=10, NIGHT_POLL=60000, NIGHT_WAVE_MS=4*60000;   // a wave took 2-6 min in the measurement of 7 Dec 2026
 let NIGHT_PICK=false, NIGHT=null, NIGHT_TIMER=null;   // NIGHT: {pid, status, wave, done, total, cost} of the open book's run
 const nightModel=m=>/^anthropic::/.test(m||'');
 const nightActive=()=>!!(NIGHT&&P&&NIGHT.pid===P.id&&(NIGHT.status==='running'||NIGHT.status==='stopping'));
@@ -3535,6 +3630,7 @@ function nightWaves(list,model,pid){
 }
 function nightLabel(n){
   const tr=x=>x.toLocaleString('tr-TR');
+  if(n.status==='running'&&!n.done) return 'GECE ÇEVİRİSİ · ilk sonuçlar bekleniyor (genelde 2–6 dk)';
   return `${n.status==='stopping'?'DURDURULUYOR':'GECE ÇEVİRİSİ'} · dalga ${n.wave} · ${tr(n.done)} / ${tr(n.total)} ¶ · $${n.cost.toFixed(2)}`;
 }
 async function askNight(scope){
@@ -3544,7 +3640,8 @@ async function askNight(scope){
   let est={cost:null};
   try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(P.model))).json(); }catch(e){}
   const cost=est.cost!=null?` · tahmini $${(est.cost*list.length/2).toFixed(2)}`:'';
-  bar.innerHTML=`<span>${list.length} paragraf · gece modu${cost} · yanıtlar genelde bir saat içinde</span>`+
+  const waves=nightWaves(list,P.model,P.id).length;
+  bar.innerHTML=`<span>${list.length} paragraf · gece modu${cost} · ${fmtDuration(waves*NIGHT_WAVE_MS)}</span>`+
     `<button class="tr-go" onclick="startNight('${scope}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`;
   bar.classList.remove('hidden');
 }
@@ -3608,6 +3705,7 @@ function updateBatchUI(){
   const run=BATCH.running, night=nightActive();
   if($('tr-stop')) $('tr-stop').classList.toggle('hidden',night?NIGHT.status!=='running':(!run||BATCH.stop));
   ['tr-page','tr-more'].forEach(id=>{ if($(id)) $(id).disabled=run||night; });
+  if($('tr-page')) $('tr-page').textContent=P&&selActive()?`BİRLİKTE ÇEVİR (${MERGE_SEL.length})`:'BU SAYFAYI ÇEVİR';
   if(night){ if($('tk-label')) $('tk-label').textContent=nightLabel(NIGHT); }
   else if(run){ if($('tk-label')) $('tk-label').textContent=batchLabel(BATCH); }
   else updateProgress();

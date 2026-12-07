@@ -41,7 +41,6 @@ Agreed, not built yet. Short items; add new ones here, remove them when they shi
 - **Review screen, "örnekleri gör":** when "Kitapta aynı görünen N yere de uygula" has a large N (Sazima: 103 block
   quotes), a link on the question card listing those places' pages with small previews of the first few. The box is
   checked by default, so nobody should change 103 places without seeing them.
-- **Merge selection colour** clashes with the rail's "buradasın" red.
 - **Tables**: the search highlight disappears; a line break inside a cell turns into a space.
 - **Export from the project list**: the format choices the workspace has.
 - **Review screen, API errors on "Onayla ve başla"** (next round, small): a 401 shows one Turkish line instead of the raw
