@@ -37,7 +37,7 @@ let P=null, winStart=0, GLOSS_FILTER=null; const WIN=10; const window={};
 ${line('const BATCH_PARALLEL=')}
 ${line('let BATCH=')}
 ${line('const BATCH_ERR=')}
-const LOG={calls:[], starts:[], active:0, maxActive:0, fail:{}, delay:5, warned:[]};
+const LOG={calls:[], groups:[], groupBad:{}, group:false, starts:[], active:0, maxActive:0, fail:{}, delay:5, warned:[]};
 function typeOf(i){ return /^!\\[/.test(P.segments[i])?{type:'image'}:/^# /.test(P.segments[i])?{type:'heading',level:1}:{type:'para'}; }
 function computeSections(segs){ const starts=segs.map((s,i)=>/^# /.test(s)?i:-1).filter(i=>i>=0), n=segs.length;
   const secs=starts.map((st,k)=>({start:st,end:k+1<starts.length?starts[k+1]:n})); const secOf=new Int32Array(n);
@@ -51,14 +51,25 @@ async function fetchTranslation(i,model,effort){
   const f=LOG.fail[t]; if(f&&f.n-->0) throw new Error(f.msg);
   return {final:'TR '+t, cost:0.01, tokens:{}};
 }
+async function fetchGroup(idx,model,effort){
+  const ts=idx.map(i=>P.segments[i]); LOG.calls.push('G:'+ts.join('|')); LOG.groups.push(idx.slice());
+  LOG.active++; LOG.starts.push(LOG.active); LOG.maxActive=Math.max(LOG.maxActive,LOG.active);
+  await new Promise(r=>setTimeout(r,LOG.delay)); LOG.active--;
+  if(LOG.groupDown) throw new Error('overloaded');
+  return {cost:0.004*ts.length, tokens:{}, results:ts.map(t=>LOG.groupBad[t]?{error:LOG.groupBad[t],cost:0.004}:{final:'TRG '+t,cost:0.004,warnings:[]})};
+}
+function stripMarker(s){ return s.replace(/^#+ /,''); }
 function showTranslation(){} function updateProgress(){} function renderRail(){} function queueSave(){}
 function updateSegWarn(i){ LOG.warned.push(i); } function closeBatchBar(){} function railGoto(){}
 const $=id=>({classList:{toggle(){},add(){},remove(){}},innerHTML:'',set disabled(v){}});
-${['needsTranslation', 'batchTargets', 'batchEffort', 'batchIndex', 'batchMs', 'fmtDuration', 'applyTranslation', 'batchOne', 'batchLabel', 'updateBatchUI'].map(fn).join('\n')}
+${['needsTranslation', 'batchTargets', 'batchEffort', 'batchIndex', 'batchMs', 'fmtDuration', 'applyTranslation', 'groupable', 'batchJobs', 'batchGroup', 'batchOne', 'batchLabel', 'updateBatchUI'].map(fn).join('\n')}
+const realGroupable=groupable; groupable=i=>LOG.group?realGroupable(i):false;   // off for the one-by-one tests
+${line('const GROUP_MAX=')}
+${line('const batchStep=')}
 ${block('window.startBatch=')}
 ${block('window.stopBatch=')}
 return {LOG, setP:p=>{P=p}, getP:()=>P, setWin:v=>{winStart=v}, batch:()=>BATCH, err:()=>BATCH_ERR,
-  batchTargets, batchEffort, batchMs, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch};`;
+  batchTargets, batchJobs, batchEffort, batchMs, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch};`;
 const api = new Function(code)();
 
 function project(n) {
@@ -122,6 +133,32 @@ function project(n) {
   check('moved: the translation follows its paragraph to its new index; the merged-away one lands nowhere',
         P.finals[0] === 'TR Paragraph number 1.' && P.finals[2] === 'TR Paragraph number 3.' && !P.finals.includes('TR # Chapter 1'), P.finals);
   check('written meanwhile: the hand-written text is kept', P.finals[1] === 'Elle.', P.finals);
+
+  // groups: runs of short paragraphs next to each other, up to 8, in one call; long ones and gaps break a run
+  P = project(30); api.setWin(0);
+  P.segments[13] = 'A long paragraph ' + 'word '.repeat(45);
+  P.finals[22] = 'Elle.';
+  api.setP(P); api.LOG.group = true; api.LOG.calls.length = 0; api.LOG.groups.length = 0; api.LOG.starts.length = 0;
+  const jobs = api.batchJobs(api.batchTargets('rest'), 'x', 'p_t');
+  // each job as first-last (a group's members are consecutive, checked apart)
+  const span = j => j.items ? j.items[0].i + '-' + j.items[j.items.length - 1].i : String(j.i);
+  check('groups: up to 8 in a run, a long paragraph and a translated one break it',
+        jobs.map(span).join(' ') === '0-7 8-12 13 14-21 23-29'
+        && jobs.every(j => !j.items || j.items.every((x, k) => x.i === j.items[0].i + k)), jobs.map(span));
+  api.LOG.groupBad['Paragraph number 3.'] = 'uzunluk oranı';
+  api.LOG.fail = {};
+  await api.startBatch('rest');
+  check('groups: what checks out lands as a draft', P.finals[1] === 'TRG Paragraph number 1.' && P.drafts[2] === 'TRG Paragraph number 2.' && !P.approved[1]);
+  check('groups: a paragraph that fails the check is translated on its own', P.finals[3] === 'TR Paragraph number 3.'
+        && api.LOG.calls.includes('Paragraph number 3.'), api.LOG.calls);
+  check('groups: the long paragraph on its own, every paragraph counted once', P.finals[13].startsWith('TR A long')
+        && api.batch().done === 29 && api.batch().total === 29 && P.finals.every(f => f !== null), api.batch());
+  check('groups: 5 calls for 29 paragraphs (+1 redo), the first alone', api.LOG.calls.length === 6 && api.LOG.starts[0] === 1 && api.LOG.starts[1] === 1, api.LOG.calls.length);
+  check('groups: each paragraph\'s share as its cost', P.segCost[1] === 0.004);
+  P = project(6); api.setP(P); api.setWin(0); api.LOG.groupDown = true; api.LOG.calls.length = 0;
+  await api.startBatch('page');
+  api.LOG.groupDown = false; api.LOG.group = false;
+  check('groups: the whole call failing sends every paragraph on its own', P.finals.every(f => f && f.startsWith('TR ')) && api.LOG.calls.length === 7, api.LOG.calls);
 
   console.log(failed ? 'FAILED ' + failed : 'ALL PASS');
   process.exit(failed ? 1 : 0);

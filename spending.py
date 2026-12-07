@@ -16,7 +16,8 @@ LOG_FILE = os.path.join(CONFIG_DIR, "spending.jsonl")
 MAX_RECENT = 500
 
 
-def log_call(project_id, project_name, provider, model, effort, tokens, cost, kind=None, ms=None):
+def log_call(project_id, project_name, provider, model, effort, tokens, cost, kind=None, ms=None, paras=None,
+             batch=False):
     os.makedirs(CONFIG_DIR, exist_ok=True)
     entry = {
         "ts": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -32,6 +33,10 @@ def log_call(project_id, project_name, provider, model, effort, tokens, cost, ki
         entry["kind"] = kind            # "translate": one paragraph's translation call
     if ms is not None:
         entry["ms"] = int(ms)           # how long the call took
+    if paras:
+        entry["paras"] = paras          # short paragraphs translated together in this one call
+    if batch:
+        entry["batch"] = True           # a Message Batch request (gece modu): half price, no duration
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -96,17 +101,19 @@ ESTIMATE_MIN = 10
 
 def translation_average(provider, model):
     """What one paragraph's translation costs and takes with this model, for the batch estimate: the mean cost and
-    the median duration of the translation calls (marked kind "translate"). Only code that marks the kind also
+    the median duration of the translation calls (marked kind "translate"; a group call counts as its paragraphs
+    for the cost and is left out of the duration; night (batch) calls are left out). Only code that marks the kind also
     counts the uncached input, so unmarked calls are left out even after COST_FIXED_AT (a server started before
     the fix keeps logging them under-counted). Returns {"n", "cost", "ms_n", "ms"}; cost/ms None below ESTIMATE_MIN."""
     costs, times = [], []
     for r in _read_all():
-        if r.get("provider") != provider or r.get("model") != model or r.get("kind") != "translate":
+        if r.get("provider") != provider or r.get("model") != model or r.get("kind") != "translate" or r.get("batch"):
             continue
         ts = r.get("ts") or ""
+        n = r.get("paras") or 1
         if ts >= COST_FIXED_AT:
-            costs.append(r.get("cost", 0) or 0)
-        if ts >= TIMED_FROM and r.get("ms"):
+            costs.extend([(r.get("cost", 0) or 0) / n] * n)        # a group call: its cost shared by its paragraphs
+        if ts >= TIMED_FROM and r.get("ms") and n == 1:
             times.append(r["ms"])
     times.sort()
     k = len(times)

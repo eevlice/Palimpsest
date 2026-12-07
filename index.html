@@ -3380,7 +3380,7 @@ window.askBatch=async(scope)=>{
   let est={cost:null,ms:10000};
   try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(P.model))).json(); }catch(e){}
   const cost=est.cost!=null?` · tahmini $${(est.cost*list.length).toFixed(2)}`:'';
-  bar.innerHTML=`<span>${list.length} paragraf${cost} · ${fmtDuration(batchMs(list.length,est.ms))}</span>`+
+  bar.innerHTML=`<span>${list.length} paragraf${cost} · ${fmtDuration(batchMs(batchJobs(list,P.model,P.id).length,est.ms))}</span>`+
     `<button class="tr-go" onclick="startBatch('${scope}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`;
   bar.classList.remove('hidden');
 };
@@ -3389,14 +3389,14 @@ window.startBatch=async(scope)=>{
   closeBatchBar();
   if(BATCH.running) return;
   const model=P.model, pid=P.id;
-  const jobs=batchTargets(scope).map(i=>({i,src:P.segments[i],pid}));
-  BATCH={running:true,stop:false,total:jobs.length,done:0,cost:0,failed:[]};
+  const list=batchTargets(scope), jobs=batchJobs(list,model,pid);
+  BATCH={running:true,stop:false,total:list.length,done:0,cost:0,failed:[]};
   updateBatchUI();
   let next=0;
-  const worker=async()=>{ while(!BATCH.stop&&next<jobs.length) await batchOne(jobs[next++],model); };
+  const worker=async()=>{ while(!BATCH.stop&&next<jobs.length) await batchStep(jobs[next++],model); };
   // the first call alone: on a cold cache it writes the standing block once, and the parallel calls after it read
   // that block (3 calls started together each paid the write, ~$0.01 apiece with Opus)
-  if(jobs.length) await batchOne(jobs[next++],model);
+  if(jobs.length) await batchStep(jobs[next++],model);
   await Promise.all(Array.from({length:BATCH_PARALLEL},worker));
   BATCH.running=false; BATCH.stop=false;
   updateBatchUI();
@@ -3429,6 +3429,70 @@ async function batchOne(job,model){
     }
   }
 }
+// short paragraphs next to each other go in one call (server.translate_group): mirrors server.groupable
+const GROUP_MAX=8, GROUP_WORDS=40, GROUP_TYPES=['para','heading','footnote','blockquote'];
+function groupable(i){
+  if(!GROUP_TYPES.includes(typeOf(i).type)) return false;
+  const w=stripMarker(P.segments[i]).trim().split(/\s+/).filter(Boolean).length;
+  return w>0&&w<GROUP_WORDS;
+}
+// the batch's calls in book order: a run of short paragraphs, next to each other in the book and with the same
+// effort, becomes one group of up to GROUP_MAX; everything else goes alone
+function batchJobs(list,model,pid){
+  const jobs=[]; let cur=null;
+  const close=()=>{ if(cur) jobs.push(cur.items.length>1?{items:cur.items,pid}:{...cur.items[0],pid}); cur=null; };
+  for(const i of list){
+    const eff=batchEffort(i,model);
+    if(groupable(i)){
+      if(cur&&cur.last===i-1&&cur.effort===eff&&cur.items.length<GROUP_MAX){ cur.items.push({i,src:P.segments[i]}); cur.last=i; continue; }
+      close(); cur={items:[{i,src:P.segments[i]}],last:i,effort:eff};
+    }else{ close(); jobs.push({i,src:P.segments[i],pid}); }
+  }
+  close();
+  return jobs;
+}
+async function fetchGroup(idx,model,effort){
+  const first=idx[0], last=idx[idx.length-1];
+  const payload={model,effort,id:P.id,name:P.name,source_lang:P.source_lang,target_lang:P.target_lang,
+    synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_examples:P.styleExamples,
+    texts:idx.map(i=>P.segments[i]),before:neighborText(first,-1),after:neighborText(last,1),
+    memory:memoryPairs(first),typography:P.typography!==false};
+  let res,data;
+  try{
+    res=await fetch('/translate_group',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    data=await res.json();
+  }catch(e){ throw new Error('Server unreachable.'); }
+  if(!res.ok) throw new Error(data.error||('HTTP '+res.status));
+  return data;
+}
+// a group: what checks out lands; a paragraph whose answer does not (or the whole call failing) goes on its own
+async function batchGroup(job,model){
+  const live=[];
+  for(const it of job.items){
+    const i=batchIndex({...it,pid:job.pid});
+    if(i>=0&&needsTranslation(i)) live.push({...it,i,pid:job.pid}); else BATCH.done++;
+  }
+  if(live.length<2){ for(const it of live) await batchOne(it,model); updateBatchUI(); return; }
+  const effort=batchEffort(live[0].i,model);
+  let data=null;
+  try{ data=await fetchGroup(live.map(it=>it.i),model,effort); BATCH.cost+=data.cost; }catch(e){}
+  const redo=[];
+  live.forEach((it,k)=>{
+    const r=data&&data.results&&data.results[k];
+    if(!r||r.error){ if(r&&P&&P.id===job.pid) P.cost+=r.cost||0; redo.push(it); return; }
+    const i=batchIndex(it);
+    if(i<0||!needsTranslation(i)){ if(P&&P.id===job.pid) P.cost+=r.cost; BATCH.done++; return; }
+    const one={final:r.final,cost:r.cost,tokens:data.tokens,warnings:r.warnings};
+    applyTranslation(i,one,effort); delete BATCH_ERR[i];
+    showTranslation(i,one,model,effort,false);
+    BATCH.done++;
+  });
+  if(data){ updateProgress(); renderRail(); queueSave(); }
+  updateBatchUI();
+  for(const it of redo) if(!BATCH.stop) await batchOne(it,model); else BATCH.done++;
+  updateBatchUI();
+}
+const batchStep=(job,model)=>job.items?batchGroup(job,model):batchOne(job,model);
 window.stopBatch=()=>{ if(BATCH.running){ BATCH.stop=true; updateBatchUI(); } };
 function batchLabel(b){
   return `${b.stop?'DURDURULUYOR':'ÇEVRİLİYOR'} · ${b.done} / ${b.total} ¶ · $${b.cost.toFixed(2)}`;

@@ -330,7 +330,7 @@ def _edge_snippet(text, chars, from_end):
     return (cut[:sp] + "…") if sp != -1 else (cut + "…")
 
 
-def build_per_call(tgt, text, before, after, memory):
+def build_per_call(tgt, text, before, after, memory, texts=None):
     """The part that changes per paragraph - NOT cached: the nearest approved pairs before it cut to 80 characters,
     220-character edges of the paragraphs before and after, the paragraph. (A wider context - whole neighbours, the translation before, related
     approved pairs - was tried in December 2026 and dropped: a blind comparison found no difference at a higher cost.)"""
@@ -347,6 +347,16 @@ def build_per_call(tgt, text, before, after, memory):
     if lines: parts.append("EARLIER APPROVED TRANSLATIONS (match these):\n" + "\n".join(lines))
     if before: parts.append(f"PRECEDING TEXT (context only, do NOT translate):\n{_edge_snippet(before, 220, True)}")
     if after: parts.append(f"FOLLOWING TEXT (context only, do NOT translate):\n{_edge_snippet(after, 220, False)}")
+    if texts:
+        # short paragraphs together (group_answers reads the numbers back)
+        numbered = "\n\n".join(f"[[{k}]]\n{t}" for k, t in enumerate(texts, 1))
+        parts.append(
+            f"Translate ONLY the numbered SEGMENTS below into {tgt}, each one on its own: they are consecutive "
+            f"paragraphs of the book. Follow the brief, term sheet, rules, and style. Output each translation "
+            f"under its number line, written exactly as given ([[1]], [[2]] ...), in the same order, and nothing "
+            f"else.\n\nSEGMENTS:\n{numbered}"
+        )
+        return "\n\n".join(parts)
     parts.append(
         f"Translate ONLY the SEGMENT below into {tgt}. "
         f"Follow the brief, term sheet, rules, and style. "
@@ -994,7 +1004,7 @@ def clean_glossary():
         return jsonify({"error": f"Cleanup failed: {e}"}), 500
 
 
-def build_translation_call(d, text, src_type):
+def build_translation_call(d, text, src_type, texts=None):
     """The three parts of one paragraph's translation request, from the payload the editor sends: the system text, the standing context (cached), the
     per-call part (not cached). text: the segment as to_prompt gives it."""
     src, tgt = d.get("source_lang", "English"), d.get("target_lang", "Turkish")
@@ -1020,8 +1030,85 @@ def build_translation_call(d, text, src_type):
     after = segtypes.strip_for_context(d.get("after", "") or "")
     # an approved pair of the book among the style examples takes the place of the nearest approved pairs
     memory = "" if any(s_ for s_, _ in examples) else d.get("memory", "")
-    per_call = build_per_call(tgt, text, before, after, memory)
+    per_call = build_per_call(tgt, text, before, after, memory, texts)
     return system_text, standing, per_call
+
+
+def finish_answer(d, raw_text, result, text, ref_labels, src_type):
+    """The model's answer for one paragraph back in the book's markdown, Turkish typography if asked.
+    Returns (final, warnings, leak): leak is the line that reads as a note of the model's, or ''."""
+    tgt = d.get("target_lang", "Turkish")
+    final, warnings = segtypes.from_model(result, text, ref_labels, src_type)
+    if d.get("typography", True) and tgt.lower().startswith(("turk", "türk")):
+        final = turkish_typography(final)
+    return final, warnings, segtypes.meta_leak(raw_text, final, tgt)
+
+
+# Short paragraphs go together in one call during a batch translation: the system text and the cached block are
+# the same as for one paragraph, so a group saves the per-call overhead (and the model's run-up) n-1 times.
+GROUP_MAX = 8
+GROUP_WORDS = 40                     # source words; shorter paragraphs may go with their neighbours
+GROUP_TYPES = ("para", "heading", "footnote", "blockquote")   # no special instructions in the system text
+GROUP_MARK = re.compile(r"^[ \t]*\[\[(\d+)\]\][ \t]*$", re.M)
+
+
+def groupable(raw_text):
+    raw_text = (raw_text or "").strip()
+    return (segtypes.seg_type(raw_text)["type"] in GROUP_TYPES
+            and 0 < len(segtypes.strip_marker(raw_text).split()) < GROUP_WORDS)
+
+
+def _length_odd(src, out):
+    """A translation far longer or shorter than its source: two answers run together or one cut off."""
+    a, b = len(src.strip()), len(out.strip())
+    if not b:
+        return True
+    if a < 20:
+        return b > 80
+    return not (0.4 <= b / a <= 2.5)
+
+
+def group_answers(d, raws, result):
+    """One group call's answer split by its numbers and checked paragraph by paragraph, without a model: every
+    number once, the ⟦n⟧ markers of the source, a plausible length, no note of the model's. Returns one dict per
+    paragraph: {"final", "warnings"} or {"error"} (that paragraph is then translated on its own)."""
+    marks = list(GROUP_MARK.finditer(result))
+    pieces, seen = {}, {}
+    for k, m in enumerate(marks):
+        n = int(m.group(1))
+        seen[n] = seen.get(n, 0) + 1
+        end = marks[k + 1].start() if k + 1 < len(marks) else len(result)
+        pieces[n] = result[m.end():end].strip()
+    preamble = result[:marks[0].start()].strip() if marks else result.strip()
+    out = []
+    for n, raw in enumerate(raws, 1):
+        text, labels = segtypes.to_prompt(raw.strip())
+        text = text.strip()
+        if preamble:
+            out.append({"error": "numaralı yanıt dışında metin"}); continue
+        if seen.get(n) != 1:
+            out.append({"error": "numara %s" % ("yok" if n not in seen else "birden çok")}); continue
+        piece = pieces[n]
+        want = sorted(segtypes.PLACEHOLDER.findall(text))
+        if sorted(segtypes.PLACEHOLDER.findall(piece)) != want:
+            out.append({"error": "dipnot işaretleri uymuyor"}); continue
+        if _length_odd(text, piece):
+            out.append({"error": "uzunluk oranı"}); continue
+        final, warnings, leak = finish_answer(d, raw, piece, text, labels, segtypes.seg_type(raw.strip()))
+        out.append({"error": "model notu"} if leak else {"final": final, "warnings": warnings})
+    return out
+
+
+def group_call(d, raws):
+    """(system, standing, per-call) of a group: the context of the first paragraph before it, the last one's after."""
+    texts = [segtypes.to_prompt(r.strip())[0].strip() for r in raws]
+    return build_translation_call(d, "", {"type": "para"}, texts)
+
+
+def group_shares(raws, cost):
+    """A group call's cost shared out by source length, for each paragraph's cost tag."""
+    lens = [max(1, len(r)) for r in raws]
+    return [round(cost * n / sum(lens), 6) for n in lens]
 
 
 def translate_request(d, log=None):
@@ -1044,10 +1131,7 @@ def translate_request(d, log=None):
         total += cost
         if log:
             log(tokens, cost, (time.monotonic() - t0) * 1000)
-        final, warnings = segtypes.from_model(result, text, ref_labels, src_type)
-        if d.get("typography", True) and tgt.lower().startswith(("turk", "türk")):
-            final = turkish_typography(final)
-        leak = segtypes.meta_leak(raw_text, final, tgt)
+        final, warnings, leak = finish_answer(d, raw_text, result, text, ref_labels, src_type)
         if not leak:
             break
     if leak:
@@ -1072,6 +1156,33 @@ def translate_simple():
             spending.log_call(project_id, project_name, provider, model, effort, tokens, cost, kind="translate", ms=ms)
         final, cost, tokens, warnings = translate_request(d, log)
         return jsonify({"final": final, "cost": cost, "tokens": tokens, "warnings": warnings})
+    except Exception as e:
+        return jsonify({"error": f"Translation failed: {e}"}), 500
+
+
+@app.route("/translate_group", methods=["POST"])
+def translate_group():
+    """Short paragraphs of a batch translation in one call (group_answers). d["texts"]: the paragraphs in book order;
+    before/after/memory as for one paragraph (of the first and the last). Never retried here: a paragraph whose
+    answer does not check out comes back with an error and the editor translates it on its own."""
+    d = request.get_json()
+    provider, model = parse_model_key(d.get("model"))
+    raws = [t for t in (d.get("texts") or []) if (t or "").strip()]
+    effort = d.get("effort", "off")
+    if not 2 <= len(raws) <= GROUP_MAX or not all(groupable(r) for r in raws):
+        return jsonify({"error": "Not a group of short paragraphs."}), 400
+    if not keys.get_key(provider):
+        return jsonify({"error": f"No API key for {provider}. Add one from Settings."}), 500
+    try:
+        system_text, standing, per_call = group_call(d, raws)
+        t0 = time.monotonic()
+        result, cost, tokens = providers.call(provider, model, system_text, standing, per_call, effort=effort)
+        spending.log_call(d.get("id", ""), d.get("name", ""), provider, model, effort, tokens, cost,
+                          kind="translate", ms=(time.monotonic() - t0) * 1000, paras=len(raws))
+        results = group_answers(d, raws, result)
+        for r, c in zip(results, group_shares(raws, cost)):
+            r["cost"] = c
+        return jsonify({"results": results, "cost": cost, "tokens": tokens})
     except Exception as e:
         return jsonify({"error": f"Translation failed: {e}"}), 500
 

@@ -187,7 +187,8 @@ def _stop_info(stop_reason, output_tokens, cap):
 # Anthropic
 # --------------------------------------------------------------------------
 
-def _call_anthropic(client, model, system_text, standing_context, per_call_text, effort, max_tokens):
+def _anthropic_params(model, system_text, standing_context, per_call_text, effort, max_tokens):
+    """The request body of one Anthropic call: the same for a call made now and one inside a Message Batch."""
     info = PROVIDERS["anthropic"]["models"][model]
     thinking_style = info.get("thinking_style", "budget")
     if info.get("thinking_always_on") and effort == "off":
@@ -215,13 +216,13 @@ def _call_anthropic(client, model, system_text, standing_context, per_call_text,
     if standing_context:
         content.append({"type": "text", "text": standing_context, "cache_control": cache_control})
     content.append({"type": "text", "text": per_call_text})
-    resp = client.messages.create(
-        model=model,
-        max_tokens=max_tokens,
-        extra_body=extra_body,
-        system=[{"type": "text", "text": system_text, "cache_control": cache_control}],
-        messages=[{"role": "user", "content": content}],
-    )
+    return {"model": model, "max_tokens": max_tokens, **extra_body,
+            "system": [{"type": "text", "text": system_text, "cache_control": cache_control}],
+            "messages": [{"role": "user", "content": content}]}
+
+
+def _anthropic_answer(resp, max_tokens):
+    """(text, tokens) of an Anthropic message, from a call made now or a Message Batch result."""
     text = "".join(b.text for b in resp.content if b.type == "text").strip()
     u = resp.usage
     # input_tokens is already the uncached remainder (the prompt is input + cache_read + cache_write); subtracting
@@ -235,6 +236,54 @@ def _call_anthropic(client, model, system_text, standing_context, per_call_text,
         "cache_read": cache_read, "cache_write": cache_write,
         **_stop_info(getattr(resp, "stop_reason", None), output_tokens, max_tokens),
     }
+
+
+def _call_anthropic(client, model, system_text, standing_context, per_call_text, effort, max_tokens):
+    params = _anthropic_params(model, system_text, standing_context, per_call_text, effort, max_tokens)
+    body = {k: params.pop(k) for k in ("thinking", "output_config") if k in params}
+    return _anthropic_answer(client.messages.create(**params, extra_body=body), params["max_tokens"])
+
+
+# Message Batches ("gece modu"): half price, answers within 24 hours (usually under one). Anthropic only.
+BATCH_DISCOUNT = 0.5
+
+
+def _effort_for(provider, model, effort):
+    if effort not in EFFORT_LEVELS or not model_supports_effort(provider, model):
+        return "off"
+    return effort
+
+
+def batch_submit(model, requests, max_tokens=8192):
+    """requests: [(custom_id, system_text, standing_context, per_call_text, effort)]. Returns the batch id."""
+    client = _client_for("anthropic")
+    batch = client.messages.batches.create(requests=[
+        {"custom_id": cid, "params": _anthropic_params(model, sy, st, pc, _effort_for("anthropic", model, ef), max_tokens)}
+        for cid, sy, st, pc, ef in requests])
+    return batch.id
+
+
+def batch_status(batch_id):
+    """"in_progress", "canceling" or "ended"."""
+    return _client_for("anthropic").messages.batches.retrieve(batch_id).processing_status
+
+
+def batch_results(batch_id, model):
+    """[(custom_id, text or None, tokens or None, cost, error)] of an ended batch; cost at the batch price."""
+    out = []
+    for r in _client_for("anthropic").messages.batches.results(batch_id):
+        res = r.result
+        if res.type == "succeeded":
+            text, tokens = _anthropic_answer(res.message, getattr(res.message, "max_tokens", None))
+            out.append((r.custom_id, text, tokens, compute_cost("anthropic", model, tokens, batch=True), ""))
+        else:
+            err = getattr(getattr(res, "error", None), "error", None)
+            out.append((r.custom_id, None, None, 0.0, getattr(err, "message", None) or res.type))
+    return out
+
+
+def batch_cancel(batch_id):
+    _client_for("anthropic").messages.batches.cancel(batch_id)
 
 
 # --------------------------------------------------------------------------
@@ -333,7 +382,7 @@ def call_simple(provider, model, system_text, user_text, max_tokens=4096):
     return call(provider, model, system_text, "", user_text, effort="off", max_tokens=max_tokens)
 
 
-def compute_cost(provider, model, tokens, when=None):
+def compute_cost(provider, model, tokens, when=None, batch=False):
     input_total = (tokens.get("input", 0) or 0) + (tokens.get("cache_read", 0) or 0) + (tokens.get("cache_write", 0) or 0)
     price = _price(provider, model, when, input_total)
     cost = (
@@ -342,4 +391,4 @@ def compute_cost(provider, model, tokens, when=None):
         + tokens.get("cache_read", 0) / 1e6 * price.get("cache_read", price["in"])
         + tokens.get("cache_write", 0) / 1e6 * price.get("cache_write", price["in"])
     )
-    return round(cost, 6)
+    return round(cost * (BATCH_DISCOUNT if batch else 1), 6)
