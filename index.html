@@ -1,3 +1,4 @@
+<html lang="tr">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Palimpsest</title>
@@ -346,12 +347,11 @@
   .tgt-area{display:flex;flex-direction:column;gap:8px;}
   .tgt-edit{min-height:120px;overflow:hidden;}
   .placeholder{color:var(--ink-soft);font-style:italic;}
-  .seg-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap;width:100%;}
+  .seg-actions{display:flex;gap:8px;align-items:center;flex-wrap:nowrap;width:100%;}
   .seg-actions .seg-btn{white-space:nowrap;flex:0 0 auto;}
-  /* the only flexible item in the row, so it absorbs every shortfall. A fixed
-     basis keeps it readable when space is tight without letting it swallow a
-     whole line once the row wraps. */
-  .seg-actions .seg-model{flex:1 1 120px;min-width:120px;}
+  /* one line, never wrapped: the model menu is the only flexible item, so it absorbs every shortfall (its label is
+     cut before anything moves to a second line) */
+  .seg-actions .seg-model{flex:1 1 120px;min-width:60px;}
   .seg-actions .seg-cost{flex:0 0 auto;margin-left:auto;white-space:nowrap;}
   /* one height for every control in the row, whatever its padding - descendant
      (not child) selector since model/effort/rerun/cost now live one level
@@ -2698,6 +2698,8 @@ window.setSegEffort=(i,val)=>{
 // open until you close it or the timer runs again.
 let SEG_EXTRA_OPEN={};
 let SEG_EXTRA_TIMERS={};
+// a paragraph's cost, short (3 decimals) so the action row stays one line; the full figure on hover
+function costTagHTML(cost,extra){ return `<span class="seg-cost" title="$${cost.toFixed(4)}">$${cost.toFixed(3)}${extra||''}</span>`; }
 function segActionsHTML(i,costTag){
   const open=SEG_EXTRA_OPEN[i]?' open':'';
   return `<div class="seg-actions">
@@ -3114,7 +3116,7 @@ function renderWindow(){
     }
     let right;
     if(P.finals[i]!==null){
-      const costTag=(P.segCost&&P.segCost[i]!=null)?`<span class="seg-cost">$${P.segCost[i].toFixed(4)}</span>`:'';
+      const costTag=(P.segCost&&P.segCost[i]!=null)?costTagHTML(P.segCost[i]):'';
       right=(ty.type==='table'&&gridFits(i)?`<div class="tab-box">${gridHTML(i,P.finals[i])}</div>`
         :`<textarea class="tgt-edit" id="edit-${i}">${esc(P.finals[i])}</textarea>`)+segActionsHTML(i,costTag);
     }else{
@@ -3288,7 +3290,7 @@ function showTranslation(i,data,model,effort,reveal){
   const tk=data.tokens||{};
   const cacheInfo=tk.cache_read?`<span class="seg-cache" title="Bağlam önbellekten okundu">${ICON.bolt}</span>`:'';
   if(reveal) SEG_EXTRA_OPEN[i]=true;
-  area.innerHTML=`<textarea class="tgt-edit" id="edit-${i}">${esc(data.final)}</textarea>${segActionsHTML(i,`<span class="seg-cost">$${data.cost.toFixed(4)}${cacheInfo}</span>`)}`;
+  area.innerHTML=`<textarea class="tgt-edit" id="edit-${i}">${esc(data.final)}</textarea>${segActionsHTML(i,costTagHTML(data.cost,cacheInfo))}`;
   // restore selected model + effort in the new controls; onModelChange runs
   // last so it can still force effort off if the model doesn't support it
   const newSel=$('msel-'+i);if(newSel)newSel.value=model;
