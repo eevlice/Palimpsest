@@ -51,6 +51,22 @@ check("typography: three dots one character; a quote after a dash or a bracket o
       T('Bekle... —"Hayır" (\'belki\')') == "Bekle… —“Hayır” (‘belki’)", T('Bekle... —"Hayır" (\'belki\')'))
 check("typography: footnote labels and plain text untouched", T("Bir not[^b1-2] burada.") == "Bir not[^b1-2] burada.")
 
+
+# style examples: in the cached block, whole; an approved pair of the book replaces the nearest approved pairs
+free = {"src": "", "tgt": "Rüzgâr dindi; köy uykuya daldı, yalnız köpekler havladı."}
+book = {"src": "The wind dropped and the [^n1-1]village slept.", "tgt": "Rüzgâr dindi, köy uyudu."}
+_, st, per_free = server.build_translation_call({**d, "style_examples": [free]}, text, {"type": "para"})
+check("style: one example written by hand goes as the single style sample always went",
+      "STYLE TO MATCH:\n" + free["tgt"] in st and "Example" not in st and "EARLIER APPROVED" in per_free)
+_, st_old, _ = server.build_translation_call({**d, "style_sample": free["tgt"]}, text, {"type": "para"})
+check("style: an old client's style_sample gives the same block", st_old == st)
+_, st, per_book = server.build_translation_call({**d, "style_examples": [free, book]}, text, {"type": "para"})
+check("style: a book pair goes whole, source and translation, references stripped",
+      "English: The wind dropped and the village slept.\nTurkish: Rüzgâr dindi, köy uyudu." in st and "Example 1:\n" in st, st)
+check("style: with a book pair the nearest approved pairs stay out", "EARLIER APPROVED" not in per_book)
+_, st, _ = server.build_translation_call({**d, "style_examples": [free] * 6}, text, {"type": "para"})
+check("style: at most 4 examples", st.count("Example ") == 4)
+
 # a note of the model's in the answer: asked once more; a second note stays with a warning
 answers, logged = [], []
 def fake_call(provider, model, system_text, standing, per_call, effort="off", max_tokens=8192):
@@ -58,7 +74,7 @@ def fake_call(provider, model, system_text, standing, per_call, effort="off", ma
 server.providers.call = fake_call
 req = {"text": "The dog slept by the fire.", "target_lang": "Turkish"}
 answers[:] = ["⟦⟧ No markers here.\n\nKöpek ateşin yanında uyudu.", "Köpek ateşin yanında uyudu."]
-final, cost, _, warns = server.translate_request(req, lambda t, c: logged.append(c))
+final, cost, _, warns = server.translate_request(req, lambda t, c, ms: logged.append(c))
 check("model note: asked once more, the clean answer kept, both calls paid and logged",
       final == "Köpek ateşin yanında uyudu." and abs(cost - 0.02) < 1e-9 and len(logged) == 2 and not warns, (final, warns))
 answers[:] = ["Note: kept the quotes.\nKöpek uyudu.", "Note: kept the quotes again.\nKöpek uyudu."]
@@ -74,6 +90,35 @@ import segtypes
 for c in _json.load(open(os.path.join(HERE, "leak_fixture.json"), encoding="utf-8")):
     check("model note: %s %r" % ("caught" if c["leak"] else "not a note", c["translation"][:40]),
           bool(segtypes.meta_leak(c["source"], c["translation"])) == c["leak"])
+
+# the batch translation's estimate: translation calls since the cost fix, by model; setup and glossary calls and
+# older (under-counted) calls left out; no data -> a typical paragraph priced from the catalog
+import json as _j
+import spending
+with open(spending.LOG_FILE, "w", encoding="utf-8") as f:
+    rows = [("2026-12-01T10:00:00", "p1", "low", None, 0.001, None),          # before the fix: under-counted
+            ("2026-12-05T10:00:00", "p1", "low", None, 0.006, None),          # after, before the kind mark
+            ("2026-12-05T10:01:00", "", "off", None, 0.050, None),            # setup call
+            ("2026-12-05T10:02:00", "p1", "off", None, 0.040, None),          # glossary call
+            ("2026-12-05T10:03:00", "compare_context", "low", None, 0.009, None),
+            ("2026-12-06T10:00:00", "p1", "low", "translate", 0.008, 9000)]
+    for ts, pid, eff, kind, cost, ms in rows:
+        e = {"ts": ts, "project_id": pid, "provider": "anthropic", "model": "claude-opus-5-5", "effort": eff,
+             "tokens": {}, "cost": cost}
+        if kind: e["kind"] = kind
+        if ms: e["ms"] = ms
+        f.write(_j.dumps(e) + "\n")
+avg = spending.translation_average("anthropic", "claude-opus-5-5")
+check("estimate: only translation calls since the fix", avg["n"] == 2 and abs(avg["cost"] - 0.007) < 1e-12 and avg["ms"] == 9000, avg)
+client = server.app.test_client()
+est = client.get("/spending/estimate?model=anthropic::claude-opus-5-5").get_json()
+check("estimate endpoint: from the log", est["from_log"] and abs(est["cost"] - 0.007) < 1e-12 and est["ms"] == 9000, est)
+est = client.get("/spending/estimate?model=anthropic::claude-sonnet-5-5").get_json()
+check("estimate endpoint: no data, a typical paragraph priced, a default duration",
+      not est["from_log"] and est["cost"] > 0 and est["ms"] == server.TYPICAL_MS, est)
+spending.log_call("p1", "t", "anthropic", "claude-opus-5-5", "low", {}, 0.01, kind="translate", ms=1234.5)
+last = _j.loads(open(spending.LOG_FILE).read().strip().split("\n")[-1])
+check("log: a translation call is marked and timed", last["kind"] == "translate" and last["ms"] == 1234)
 
 import shutil
 shutil.rmtree(HOME, ignore_errors=True)

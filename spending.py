@@ -16,7 +16,7 @@ LOG_FILE = os.path.join(CONFIG_DIR, "spending.jsonl")
 MAX_RECENT = 500
 
 
-def log_call(project_id, project_name, provider, model, effort, tokens, cost):
+def log_call(project_id, project_name, provider, model, effort, tokens, cost, kind=None, ms=None):
     os.makedirs(CONFIG_DIR, exist_ok=True)
     entry = {
         "ts": datetime.datetime.now().isoformat(timespec="seconds"),
@@ -28,6 +28,10 @@ def log_call(project_id, project_name, provider, model, effort, tokens, cost):
         "tokens": tokens,
         "cost": cost,
     }
+    if kind:
+        entry["kind"] = kind            # "translate": one paragraph's translation call
+    if ms is not None:
+        entry["ms"] = int(ms)           # how long the call took
     with open(LOG_FILE, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
@@ -80,3 +84,26 @@ def summary():
         "by_model": by_model_list,
         "recent": rows[-MAX_RECENT:][::-1],
     }
+
+
+# Anthropic calls logged before this moment left the uncached input out of their cost (fixed in 69fc175)
+COST_FIXED_AT = "2026-12-04T13:14"
+
+
+def translation_average(provider, model):
+    """What one paragraph's translation has cost and taken with this model: the mean cost of the translation calls
+    logged since COST_FIXED_AT (marked kind "translate"; before the mark existed, a call of a project with an effort
+    set, which setup and glossary calls never have), and the mean duration of those that carry one.
+    Returns {"n", "cost", "ms_n", "ms"}; cost/ms None without data."""
+    costs, times = [], []
+    for r in _read_all():
+        if r.get("provider") != provider or r.get("model") != model or (r.get("ts") or "") < COST_FIXED_AT:
+            continue
+        kind = r.get("kind")
+        if kind == "translate" or (kind is None and r.get("project_id") not in ("", None, "compare_context")
+                                   and r.get("effort", "off") != "off"):
+            costs.append(r.get("cost", 0) or 0)
+            if r.get("ms"):
+                times.append(r["ms"])
+    return {"n": len(costs), "cost": sum(costs) / len(costs) if costs else None,
+            "ms_n": len(times), "ms": sum(times) / len(times) if times else None}

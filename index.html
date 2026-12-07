@@ -162,6 +162,16 @@
     cursor:pointer;padding:5px 10px;margin-left:auto;}
   .ghost-link:hover{border-color:var(--pencil);color:var(--pencil);}
   .drawer label{margin-top:12px;}.drawer label:first-child{margin-top:0;}
+  .st-max{text-transform:none;letter-spacing:0;color:var(--ink-soft);}
+  .st-item{position:relative;border-top:1px solid var(--rule);padding:10px 30px 10px 0;}
+  .st-item:first-child{border-top:0;padding-top:4px;}
+  .st-src{font-size:13px;line-height:1.5;color:var(--ink-soft);margin-bottom:6px;}
+  .st-item textarea{min-height:44px;}
+  .st-del{position:absolute;right:0;top:10px;background:none;border:0;color:var(--ink-soft);cursor:pointer;padding:4px;}
+  .st-del:hover{color:var(--pencil);}
+  .st-add{display:inline-flex;gap:6px;align-items:center;background:none;border:0;padding:6px 0;cursor:pointer;
+    font-family:'Spline Sans Mono',monospace;font-size:11px;letter-spacing:.04em;color:var(--ink-soft);}
+  .st-add svg{width:12px;height:12px;} .st-add:hover{color:var(--ink);}
   .ws-layout{display:grid;grid-template-columns:180px 1fr;gap:18px;align-items:start;}
   .ws-layout.rail-closed{grid-template-columns:1fr;}
   .ws-layout.rail-closed .rail{display:none;}
@@ -204,6 +214,21 @@
   .wn-btn:hover:not(:disabled){border-color:var(--ink);color:var(--ink);}
   .wn-btn:disabled{opacity:.35;cursor:default;}
   .wn-label{font-family:'Spline Sans Mono',monospace;font-size:11px;color:var(--ink-soft);}
+  /* batch translation: the button by SONRAKİ, its scope menu, the one-line confirmation, DURDUR in the tracker */
+  .tr-group{position:relative;display:inline-flex;}
+  .tr-group .tr-more{padding:0 7px;border-left:0;}
+  .tr-menu{position:absolute;top:34px;right:0;z-index:60;background:var(--paper);border:1px solid var(--rule);
+    display:flex;flex-direction:column;min-width:170px;}
+  .tr-menu button,.tr-confirm button,.tr-stop{font-family:'Spline Sans Mono',monospace;font-size:11px;letter-spacing:.06em;
+    text-transform:uppercase;background:none;border:0;color:var(--ink-soft);cursor:pointer;}
+  .tr-menu button{text-align:left;padding:9px 12px;border-bottom:1px solid var(--rule);}
+  .tr-menu button:last-child{border-bottom:0;} .tr-menu button:hover{color:var(--ink);}
+  .tr-confirm{display:flex;align-items:center;gap:18px;font-family:'Spline Sans Mono',monospace;font-size:11px;
+    letter-spacing:.04em;color:var(--ink);padding:0 0 12px;margin-bottom:10px;border-bottom:1px solid var(--rule);}
+  .tr-confirm span{flex:0 1 auto;} .tr-confirm a{color:var(--pencil);}
+  .tr-confirm button{padding:0;} .tr-confirm button:hover{color:var(--ink);} .tr-confirm .tr-go{color:var(--pencil);}
+  .tr-stop{border:1px solid var(--rule);padding:4px 10px;color:var(--pencil);}
+  .tr-stop:hover{border-color:var(--pencil);}
   .seg{border-bottom:1px solid var(--rule);padding:20px 12px;display:grid;
     grid-template-columns:1fr 1fr;gap:22px;}
   .seg.done{background:rgba(63,97,81,.06);}
@@ -749,6 +774,7 @@
     <div class="tracker">
       <div class="tk-strip" id="tk-strip"></div>
       <span class="tracker-label" id="tk-label"></span>
+      <button class="tr-stop hidden" id="tr-stop" onclick="stopBatch()">Durdur</button>
     </div>
     <div class="ws-bar">
       <button class="tb icon-only" id="home-btn" title="Projelere dön">←</button>
@@ -805,7 +831,7 @@
     </div>
     <div class="drawer hidden" id="drawer-brief">
       <label>Özet</label><textarea id="d-syn" style="min-height:80px;"></textarea>
-      <label>Stil örneği</label><textarea id="d-style" style="min-height:60px;"></textarea>
+      <label>Üslup örnekleri <span class="st-max">· en çok 4</span></label><div id="d-styles"></div>
     </div>
     <button class="tb run-full" id="btn-rail-mobile" style="display:none;margin-bottom:12px;">Bölümler</button>
     <div id="merge-confirm-bar"></div>
@@ -819,8 +845,11 @@
           <button class="wn-btn" id="prev-win">← Önceki</button>
           <span class="wn-label" id="win-label"></span>
           <button class="wn-btn" id="next-win">Sonraki →</button>
+          <span class="tr-group"><button class="wn-btn" id="tr-page" onclick="askBatch('page')">BU SAYFAYI ÇEVİR</button><button class="wn-btn tr-more" id="tr-more" onclick="openBatchMenu(event)" title="Bu bölüm · kitabın kalanı" aria-label="Diğer kapsamlar"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
+            <div class="tr-menu hidden" id="tr-menu"><button onclick="askBatch('section')">BU BÖLÜM</button><button onclick="askBatch('rest')">KİTABIN KALANI</button></div></span>
           <button class="wn-resume" id="jump-last"></button>
         </div>
+        <div class="tr-confirm hidden" id="tr-confirm"></div>
         <div class="sug-bar" id="sug-bar"></div>
         <div id="segments"></div>
         <div class="window-nav" style="margin-top:28px;">
@@ -892,6 +921,10 @@ const esc=s=>(s||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]
 
 let P=null,fileObj=null,saveTimer=null,winStart=0,EDIT_IDX=null;
 const WIN=10;
+// (labels shown in capitals are written in capitals: the page has no lang="tr", so CSS would make "i" a dotless "I")
+// the batch translation's state (see BATCH TRANSLATION below); here so every function can read it from the start
+let BATCH={running:false,stop:false,total:0,done:0,cost:0,failed:[]};
+const BATCH_ERR={};
 let MODEL_CATALOG=[]; // [{provider,label,has_key,models:[{id,label,effort}]}]
 let PREFS={};
 const EFFORT_LABEL={off:'Kapalı',low:'Düşük',medium:'Orta',high:'Yüksek'};
@@ -935,6 +968,7 @@ const ICON={
   search:'<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>',
   more:'<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>',
   plus:'<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+  feather:'<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.67 19a2 2 0 0 0 1.416-.588l6.154-6.172a6 6 0 0 0-8.49-8.49L5.586 9.914A2 2 0 0 0 5 11.328V18a1 1 0 0 0 1 1z"/><path d="M16 8 2 22"/><path d="M17.5 15H9"/></svg>',
   tag:'<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.59 2.59a2 2 0 0 0-1.42-.59H4a2 2 0 0 0-2 2v7.17a2 2 0 0 0 .59 1.42l8.7 8.7a2.43 2.43 0 0 0 3.42 0l6.3-6.3a2.43 2.43 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r="1.4" fill="currentColor" stroke="none"/></svg>'
 };
 
@@ -1528,6 +1562,7 @@ function openPreferences(){
   showScreen('preferences');
 }
 $('home-btn').onclick=()=>{
+  BATCH.stop=true; $('tr-confirm').classList.add('hidden');   // leaving the book stops its batch translation
   P=null;fileObj=null;$('analyze').disabled=true;$('pname').value='';
   drop.querySelector('.big').textContent='Drop your book here';
   drop.querySelector('p:not(.big)').textContent='or click to choose — .txt, .md, or .docx';
@@ -1895,7 +1930,7 @@ function leakWarn(i){
   const l=metaLeak(P.segments[i],P.finals[i],P.target_lang);
   return l?'Modelin notu çeviriye karışmış olabilir: «'+(l.length>60?l.slice(0,60)+'…':l)+'»':'';
 }
-function updateSegWarn(i){ const el=$('warn-'+i); if(el) el.textContent=refMismatch(i)||tableMismatch(i)||leakWarn(i)||glossMissing(i); }
+function updateSegWarn(i){ const el=$('warn-'+i); if(el) el.textContent=batchWarn(i)||refMismatch(i)||tableMismatch(i)||leakWarn(i)||glossMissing(i); }
 
 // ================================================================
 // TABLES: a markdown table segment is drawn as a real table; its translation is edited cell by cell and saved as
@@ -2325,6 +2360,9 @@ function normalizeProject(p){
   if(!Array.isArray(p.drafts) || p.drafts.length!==n) p.drafts = new Array(n).fill(null);
   if(!Array.isArray(p.ignoredSugs)) p.ignoredSugs = [];
   if(p.typography===undefined) p.typography = true;
+  // style examples: {src:'', tgt} written by the user, {src, tgt} an approved pair of the book; the old single style
+  // sample becomes the first
+  if(!Array.isArray(p.styleExamples)) p.styleExamples = (p.style||'').trim() ? [{src:'',tgt:p.style}] : [];
   if(!Array.isArray(p.finals) || p.finals.length!==n)
     p.finals = new Array(n).fill(null);
   if(!Array.isArray(p.approved) || p.approved.length!==n)
@@ -2356,8 +2394,8 @@ function enterWorkspace(){
   try{
     $('d-rules').value=P.rules||'';
     $('d-syn').value=P.synopsis||'';
-    $('d-style').value=P.style||'';
-    [['d-rules','rules'],['d-syn','synopsis'],['d-style','style']].forEach(([el,key])=>{
+    renderStyleList();
+    [['d-rules','rules'],['d-syn','synopsis']].forEach(([el,key])=>{
       $(el).oninput=()=>{P[key]=$(el).value;queueSave();};
     });
     $('d-typo').checked=P.typography!==false;
@@ -2669,7 +2707,7 @@ function segActionsHTML(i,costTag){
       <div class="seg-extra${open}" id="extra-${i}">
         ${modelSelector(i)}${effortSelector(i)}
         <button class="seg-btn icon" onclick="runSeg(${i})" title="Yeniden çevir (makine)">${ICON.rerun}</button>
-        ${roleBtn(i)}${costTag}
+        ${roleBtn(i)}${styleBtn(i)}${costTag}
       </div>
     </div>`;
 }
@@ -2923,6 +2961,35 @@ window.undoRole=()=>{
 function roleBtn(i){
   return canChangeRole(i)?`<button class="seg-btn icon role-btn" onclick="openRoleMenu(event,${i})" title="Rolü değiştir">${ICON.role}</button>`:'';
 }
+// ---- style examples: up to STYLE_MAX, in the cached block of every call (server.style_examples); an approved pair of
+// the book goes whole, source and translation, and takes the place of the nearest approved pairs
+const STYLE_MAX=4;
+function styleIndex(i){ return (P.styleExamples||[]).findIndex(e=>e.src&&e.src===P.segments[i]); }
+function styleBtn(i){
+  if(!P.approved[i]||!P.finals[i]||['heading','image','footnote','table'].includes(typeOf(i).type)) return '';
+  const on=styleIndex(i)>=0, full=!on&&P.styleExamples.length>=STYLE_MAX;
+  const t=on?'Üslup örneği · çıkar':full?'En çok 4 üslup örneği; birini proje ayarlarından çıkar':'Üslup örneği olarak işaretle';
+  return `<button class="seg-btn icon style-btn${on?' active':''}" onclick="toggleStyleExample(${i})" title="${t}"${full?' disabled':''}>${ICON.feather}</button>`;
+}
+window.toggleStyleExample=(i)=>{
+  const k=styleIndex(i);
+  if(k>=0) P.styleExamples.splice(k,1);
+  else if(P.styleExamples.length<STYLE_MAX) P.styleExamples.push({src:P.segments[i],tgt:P.finals[i]});
+  SEG_EXTRA_OPEN[i]=true; renderWindow(); renderStyleList(); queueSave();
+};
+function renderStyleList(){
+  const box=$('d-styles'); if(!box) return;
+  const ex=P.styleExamples;
+  box.innerHTML=ex.map((e,k)=>`<div class="st-item">
+      ${e.src?`<div class="st-src" title="Kitaptan: kaynak">${esc(stripMarker(e.src).replace(SEG_REF,''))}</div>`:''}
+      <textarea class="st-tgt" data-k="${k}" placeholder="Sesini yansıtmak istediğin hedef dilde bir paragraf">${esc(e.tgt)}</textarea>
+      <button class="st-del" onclick="removeStyleExample(${k})" title="Örneği çıkar">${ICON.x}</button>
+    </div>`).join('')+(ex.length<STYLE_MAX?`<button class="st-add" onclick="addStyleExample()">${ICON.plus} Örnek paragraf ekle</button>`:'');
+  box.querySelectorAll('.st-tgt').forEach(t=>{ autoGrow(t); t.oninput=()=>{ P.styleExamples[+t.dataset.k].tgt=t.value; autoGrow(t); queueSave(); }; });
+}
+window.addStyleExample=()=>{ if(P.styleExamples.length>=STYLE_MAX) return; P.styleExamples.push({src:'',tgt:''}); renderStyleList();
+  const ts=$('d-styles').querySelectorAll('.st-tgt'); ts[ts.length-1].focus(); queueSave(); };
+window.removeStyleExample=(k)=>{ P.styleExamples.splice(k,1); renderStyleList(); renderWindow(); queueSave(); };
 window.openRoleMenu=(e,i)=>{
   e.stopPropagation();
   document.querySelectorAll('.role-menu').forEach(el=>el.remove());
@@ -3186,45 +3253,168 @@ window.writeSeg=(i)=>{
   renderRail();queueSave();
 };
 
+// One paragraph's translation call (the same request whether from its own button or a batch); throws with the
+// server's message, or "Server unreachable." when there is no answer.
+async function fetchTranslation(i,model,effort){
+  const payload={model,effort,id:P.id,name:P.name,
+    source_lang:P.source_lang,target_lang:P.target_lang,
+    synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_examples:P.styleExamples,
+    text:P.segments[i],before:neighborText(i,-1),
+    after:neighborText(i,1),memory:memoryPairs(i),typography:P.typography!==false};
+  let res,data;
+  try{
+    res=await fetch('/translate_simple',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
+    data=await res.json();
+  }catch(e){ throw new Error('Server unreachable.'); }
+  if(!res.ok) throw new Error(data.error||('HTTP '+res.status));
+  return data;
+}
+// the answer into the project: a draft in place, the approval left to the translator
+function applyTranslation(i,data,effort){
+  P.cost+=data.cost;P.finals[i]=data.final;P.drafts[i]=data.final;P.approved[i]=false;
+  if(!P.segCost)P.segCost={};
+  P.segCost[i]=data.cost;
+  if(!P.segEffort)P.segEffort={};
+  P.segEffort[i]=effort;
+}
+// ...and on screen, when the paragraph is in the window (reveal: open the model/cost row for a moment)
+function showTranslation(i,data,model,effort,reveal){
+  const seg=$('seg-'+i); if(!seg) return;
+  const area=seg.querySelector('.tgt-area'); if(!area) return;
+  if(typeOf(i).type==='table'){                         // into the grid: the window is drawn again, unless in use
+    if(reveal||!$('segments').contains(document.activeElement)) renderWindow();
+    return;
+  }
+  const tk=data.tokens||{};
+  const cacheInfo=tk.cache_read?`<span class="seg-cache" title="Bağlam önbellekten okundu">${ICON.bolt}</span>`:'';
+  if(reveal) SEG_EXTRA_OPEN[i]=true;
+  area.innerHTML=`<textarea class="tgt-edit" id="edit-${i}">${esc(data.final)}</textarea>${segActionsHTML(i,`<span class="seg-cost">$${data.cost.toFixed(4)}${cacheInfo}</span>`)}`;
+  // restore selected model + effort in the new controls; onModelChange runs
+  // last so it can still force effort off if the model doesn't support it
+  const newSel=$('msel-'+i);if(newSel)newSel.value=model;
+  setSegEffort(i,effort);
+  onModelChange(i);
+  if(reveal) revealSegExtraThenCollapse(i);
+  const ned=$('edit-'+i);ned.oninput=()=>{P.finals[i]=ned.value;autoGrow(ned);updateSegWarn(i);queueSave();};autoGrow(ned);updateSegWarn(i);
+  seg.classList.remove('done');
+}
 window.runSeg=async(i)=>{
   const area=$('seg-'+i).querySelector('.tgt-area');
   const btn=area.querySelector('.seg-btn.primary')||area.querySelector('.seg-btn');
   btn.disabled=true;btn.textContent='Translating…';
   const segModel=getSegModel(i);
   const segEffort=getSegEffort(i);
-  const payload={model:segModel,effort:segEffort,id:P.id,name:P.name,
-    source_lang:P.source_lang,target_lang:P.target_lang,
-    synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_sample:P.style,
-    text:P.segments[i],before:neighborText(i,-1),
-    after:neighborText(i,1),memory:memoryPairs(i),typography:P.typography!==false};
-  try{
-    const res=await fetch('/translate_simple',{method:'POST',
-      headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
-    const data=await res.json();
-    if(!res.ok){btn.disabled=false;btn.textContent='Retry';
-      area.insertAdjacentHTML('beforeend',`<div class="err">${esc(data.error)}</div>`);return;}
-    P.cost+=data.cost;P.finals[i]=data.final;P.drafts[i]=data.final;P.approved[i]=false;
-    if(!P.segCost)P.segCost={};
-    P.segCost[i]=data.cost;
-    if(!P.segEffort)P.segEffort={};
-    P.segEffort[i]=segEffort;
-    if(typeOf(i).type==='table'){ renderWindow();updateProgress();renderRail();queueSave();return; }   // into the grid
-    const tk=data.tokens||{};
-    const cacheInfo=tk.cache_read?`<span class="seg-cache" title="Bağlam önbellekten okundu">${ICON.bolt}</span>`:'';
-    SEG_EXTRA_OPEN[i]=true;
-    area.innerHTML=`<textarea class="tgt-edit" id="edit-${i}">${esc(data.final)}</textarea>${segActionsHTML(i,`<span class="seg-cost">$${data.cost.toFixed(4)}${cacheInfo}</span>`)}`;
-    // restore selected model + effort in the new controls; onModelChange runs
-    // last so it can still force effort off if the model doesn't support it
-    const newSel=$('msel-'+i);if(newSel)newSel.value=segModel;
-    setSegEffort(i,segEffort);
-    onModelChange(i);
-    revealSegExtraThenCollapse(i);
-    const ned=$('edit-'+i);ned.oninput=()=>{P.finals[i]=ned.value;autoGrow(ned);updateSegWarn(i);queueSave();};autoGrow(ned);updateSegWarn(i);
-    $('seg-'+i).classList.remove('done');
-    updateProgress();renderRail();queueSave();
-  }catch(e){btn.disabled=false;btn.textContent='Retry';
-    area.insertAdjacentHTML('beforeend',`<div class="err">Server unreachable.</div>`);}
+  let data;
+  try{ data=await fetchTranslation(i,segModel,segEffort); }
+  catch(e){btn.disabled=false;btn.textContent='Retry';
+    area.insertAdjacentHTML('beforeend',`<div class="err">${esc(e.message)}</div>`);return;}
+  applyTranslation(i,data,segEffort);
+  delete BATCH_ERR[i];
+  showTranslation(i,data,segModel,segEffort,true);
+  updateProgress();renderRail();queueSave();
 };
+
+// ================================================================
+// BATCH TRANSLATION: the untranslated paragraphs of this page, this section or the rest of the book, each with the
+// same call as its own button, BATCH_PARALLEL at a time, started in book order. A failed paragraph is tried once
+// more, then marked and skipped. Drafts land in place; approving stays with the translator. Stopping lets the
+// calls under way finish and starts no new one.
+// ================================================================
+const BATCH_PARALLEL=3;
+function needsTranslation(i){ return (P.finals[i]===null||P.finals[i]===undefined)&&typeOf(i).type!=='image'; }
+function batchTargets(scope){
+  const n=P.segments.length; let idx=[];
+  if(scope==='page') idx=GLOSS_FILTER?GLOSS_FILTER.indices.slice():Array.from({length:Math.max(0,Math.min(winStart+WIN,n)-winStart)},(_,k)=>winStart+k);
+  else if(scope==='section'){ const {secs,secOf}=computeSections(P.segments,P.name), sec=secs[secOf[Math.min(winStart,n-1)]];
+    for(let i=sec.start;i<sec.end;i++) idx.push(i); }
+  else for(let i=0;i<n;i++) idx.push(i);
+  return idx.filter(needsTranslation);
+}
+// the model and effort a paragraph off screen would be translated with: the project's model, its own effort if set
+function batchEffort(i,model){
+  const info=findModelInfo(model);
+  if(!info||!info.effort) return 'off';
+  const e=P.segEffort&&P.segEffort[i];
+  return e&&!(e==='off'&&info.effort_min==='low')?e:(info.effort_min==='low'?'low':'off');
+}
+// where a queued paragraph is now (merges and splits move indices): same text, nearest to where it was
+function batchIndex(job){
+  if(!P||P.id!==job.pid) return -1;
+  if(P.segments[job.i]===job.src) return job.i;
+  let best=-1; P.segments.forEach((s,k)=>{ if(s===job.src&&(best<0||Math.abs(k-job.i)<Math.abs(best-job.i))) best=k; });
+  return best;
+}
+function fmtDuration(ms){ const s=Math.round(ms/1000); return s<60?`~${Math.max(1,s)} sn`:`~${Math.round(s/60)} dk`; }
+window.openBatchMenu=(e)=>{
+  e.stopPropagation(); const m=$('tr-menu'); m.classList.toggle('hidden');
+};
+window.askBatch=async(scope)=>{
+  $('tr-menu').classList.add('hidden');
+  if(BATCH.running) return;
+  const list=batchTargets(scope), bar=$('tr-confirm');
+  const where={page:'Bu sayfada',section:'Bu bölümde',rest:'Kitapta'}[scope];
+  if(!list.length){ bar.innerHTML=`<span>${where} çevrilmemiş paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`; bar.classList.remove('hidden'); return; }
+  let est={cost:null,ms:12000};
+  try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(P.model))).json(); }catch(e){}
+  const cost=est.cost!=null?` · tahmini $${(est.cost*list.length).toFixed(2)}`:'';
+  bar.innerHTML=`<span>${list.length} paragraf${cost} · ${fmtDuration(est.ms*list.length/BATCH_PARALLEL)}</span>`+
+    `<button class="tr-go" onclick="startBatch('${scope}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`;
+  bar.classList.remove('hidden');
+};
+window.closeBatchBar=()=>{ $('tr-confirm').classList.add('hidden'); };
+window.startBatch=async(scope)=>{
+  closeBatchBar();
+  if(BATCH.running) return;
+  const model=P.model, pid=P.id;
+  const jobs=batchTargets(scope).map(i=>({i,src:P.segments[i],pid}));
+  BATCH={running:true,stop:false,total:jobs.length,done:0,cost:0,failed:[]};
+  updateBatchUI();
+  let next=0;
+  const worker=async()=>{ while(!BATCH.stop&&next<jobs.length) await batchOne(jobs[next++],model); };
+  await Promise.all(Array.from({length:BATCH_PARALLEL},worker));
+  BATCH.running=false; BATCH.stop=false;
+  updateBatchUI();
+  if(BATCH.failed.length&&P&&P.id===pid){
+    const bar=$('tr-confirm');
+    bar.innerHTML=`<span>Çevrilemedi: ${BATCH.failed.map(i=>`<a href="#" onclick="railGoto(${i});return false;">¶ ${i+1}</a>`).join(' · ')}</span><button onclick="closeBatchBar()">Kapat</button>`;
+    bar.classList.remove('hidden');
+  }
+};
+async function batchOne(job,model){
+  for(let attempt=1;attempt<=2;attempt++){
+    let i=batchIndex(job);
+    if(i<0||!needsTranslation(i)){ BATCH.done++; updateBatchUI(); return; }      // gone, or written meanwhile
+    const effort=batchEffort(i,model);
+    try{
+      const data=await fetchTranslation(i,model,effort);
+      BATCH.cost+=data.cost;
+      i=batchIndex(job);
+      if(i<0||!needsTranslation(i)){ if(P&&P.id===job.pid){ P.cost+=data.cost; queueSave(); } BATCH.done++; updateBatchUI(); return; }
+      applyTranslation(i,data,effort); delete BATCH_ERR[i];
+      showTranslation(i,data,model,effort,false);
+      BATCH.done++; updateProgress(); renderRail(); queueSave(); updateBatchUI();
+      return;
+    }catch(e){
+      if(attempt===2){
+        const k=batchIndex(job);
+        if(k>=0){ BATCH_ERR[k]=e.message; BATCH.failed.push(k); updateSegWarn(k); }
+        BATCH.done++; updateBatchUI();
+      }
+    }
+  }
+}
+window.stopBatch=()=>{ if(BATCH.running){ BATCH.stop=true; updateBatchUI(); } };
+function batchLabel(b){
+  return `${b.stop?'DURDURULUYOR':'ÇEVRİLİYOR'} · ${b.done} / ${b.total} ¶ · $${b.cost.toFixed(2)}`;
+}
+function updateBatchUI(){
+  const run=BATCH.running;
+  if($('tr-stop')) $('tr-stop').classList.toggle('hidden',!run||BATCH.stop);
+  ['tr-page','tr-more'].forEach(id=>{ if($(id)) $(id).disabled=run; });
+  if(run){ if($('tk-label')) $('tk-label').textContent=batchLabel(BATCH); }
+  else updateProgress();
+}
+function batchWarn(i){ return BATCH_ERR[i]?'Toplu çeviride hata: '+BATCH_ERR[i]:''; }
 
 // ================================================================
 // LEARNING FROM CORRECTIONS: the model's first draft against the approved text
@@ -3315,7 +3505,7 @@ function updateProgress(){
   if($('running-cost'))$('running-cost').textContent=`$${(P.cost||0).toFixed(4)}`;
   const pa=total?Math.round(appr/total*100):0;
   const tkLabel=$('tk-label');
-  if(tkLabel) tkLabel.textContent=`%${pa} · ${appr} / ${total}`;
+  if(tkLabel) tkLabel.textContent=BATCH.running?batchLabel(BATCH):`%${pa} · ${appr} / ${total}`;
   drawStrip();
 }
 // DOM rather than canvas: blocks get their proportional widths and gaps from
@@ -3371,6 +3561,7 @@ $('export').onclick=(e)=>{
   $('export-metrics').textContent=m.n?`Düzeltmesiz onay %${Math.round(100*m.unedited_rate)} · ort. düzeltme %${Math.round(100*m.edit_avg)} · ${m.n} paragraf`:'';
 };
 document.addEventListener('click',e=>{ const m=document.getElementById('export-menu'); if(m&&!m.contains(e.target)) m.classList.add('hidden'); });
+document.addEventListener('click',e=>{ const m=document.getElementById('tr-menu'); if(m&&!m.contains(e.target)) m.classList.add('hidden'); });
 // ================================================================
 // QUALITY, FREE: how much the model's drafts were corrected before approval, per chapter
 // ================================================================

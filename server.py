@@ -17,6 +17,7 @@ Run:
 
 import os
 import re
+import time
 import json
 import glob
 import shutil
@@ -256,13 +257,44 @@ def split_context(blob):
 # Per-segment translation (single pass, with caching)
 # --------------------------------------------------------------------------
 
-def build_standing_context(synopsis, terms, rules, style_sample):
-    """The part that stays IDENTICAL across calls — cacheable."""
+STYLE_MAX = 4
+
+
+def style_examples(d):
+    """The project's style examples from the payload, at most STYLE_MAX, as (source, translation) pairs: source empty
+    for a paragraph the user wrote in (from outside the book or not), both for an approved pair of the book. An old
+    client's single style_sample counts as one free example."""
+    ex = d.get("style_examples")
+    if not isinstance(ex, list):
+        ex = [{"src": "", "tgt": d.get("style_sample", "") or ""}]
+    out = []
+    for e in ex:
+        if not isinstance(e, dict):
+            continue
+        src, tgt = segtypes.strip_block(e.get("src", "") or ""), segtypes.strip_block(e.get("tgt", "") or "")
+        if tgt:
+            out.append((src, tgt))
+    return out[:STYLE_MAX]
+
+
+def build_standing_context(synopsis, terms, rules, examples, src="English", tgt="Turkish"):
+    """The part that stays IDENTICAL across calls — cacheable. examples: style_examples(), each given whole, as it
+    is (not turned into a description of the style)."""
     parts = []
     if synopsis: parts.append(f"PROJECT BRIEF:\n{synopsis}")
     if terms: parts.append(f"TERM SHEET (translate these consistently):\n{terms}")
     if rules: parts.append(f"RULES (follow strictly, no exceptions):\n{rules}")
-    if style_sample: parts.append(f"STYLE TO MATCH:\n{style_sample}")
+    if len(examples) == 1 and not examples[0][0]:
+        parts.append(f"STYLE TO MATCH:\n{examples[0][1]}")       # the one style sample, as it has always gone
+    elif examples:
+        shown = []
+        for k, (s_, t_) in enumerate(examples, 1):
+            if s_:
+                shown.append(f"Example {k}, from this book ({src} and its approved {tgt} translation):\n"
+                             f"{src}: {s_}\n{tgt}: {t_}")
+            else:
+                shown.append(f"Example {k}:\n{t_}")
+        parts.append("STYLE TO MATCH (examples of the voice wanted; not text to translate):\n\n" + "\n\n".join(shown))
     return "\n\n".join(parts) if parts else "(no project context provided)"
 
 
@@ -365,6 +397,21 @@ def keys_clear():
 @app.route("/spending")
 def spending_summary():
     return jsonify(spending.summary())
+
+
+# when the log has no translation call of a model yet: a typical paragraph (the cached context read, a few hundred
+# tokens of the paragraph and its neighbours, the translation with some thinking) priced from the catalog
+TYPICAL_TOKENS = {"input": 500, "output": 350, "cache_read": 1500, "cache_write": 0}
+TYPICAL_MS = 12000
+
+
+@app.route("/spending/estimate")
+def spending_estimate():
+    """One paragraph's expected cost and duration with a model, for the batch translation's confirmation line."""
+    provider, model = parse_model_key(request.args.get("model"))
+    avg = spending.translation_average(provider, model)
+    cost = avg["cost"] if avg["n"] else providers.compute_cost(provider, model, TYPICAL_TOKENS)
+    return jsonify({"cost": cost, "ms": avg["ms"] or TYPICAL_MS, "n": avg["n"], "from_log": bool(avg["n"])})
 
 
 @app.route("/prefs")
@@ -964,19 +1011,20 @@ def build_translation_call(d, text, src_type):
         system_text += (" The text to translate is verse: keep it in lines, one line of the translation per "
                         "line break; the number of lines may differ where the translation needs it, but never "
                         "run the poem together into a single line.")
-    standing = build_standing_context(
-        d.get("synopsis", ""), d.get("terms", ""),
-        d.get("rules", ""), segtypes.strip_block(d.get("style_sample", "") or ""))
+    examples = style_examples(d)
+    standing = build_standing_context(d.get("synopsis", ""), d.get("terms", ""), d.get("rules", ""), examples, src, tgt)
     before = segtypes.strip_for_context(d.get("before", "") or "")
     after = segtypes.strip_for_context(d.get("after", "") or "")
-    per_call = build_per_call(tgt, text, before, after, d.get("memory", ""))
+    # an approved pair of the book among the style examples takes the place of the nearest approved pairs
+    memory = "" if any(s_ for s_, _ in examples) else d.get("memory", "")
+    per_call = build_per_call(tgt, text, before, after, memory)
     return system_text, standing, per_call
 
 
 def translate_request(d, log=None):
     """One paragraph translated from the editor's payload: the model's answer back in the book's markdown, Turkish
     typography if asked. When the answer carries a note of the model's (segtypes.meta_leak) it is asked once more;
-    a second note is left in with a warning (the editor shows it too). log(tokens, cost) is called for each call.
+    a second note is left in with a warning (the editor shows it too). log(tokens, cost, ms) is called for each call.
     Returns (final, cost of all calls, tokens of the last, warnings)."""
     provider, model = parse_model_key(d.get("model"))
     tgt = d.get("target_lang", "Turkish")
@@ -987,11 +1035,12 @@ def translate_request(d, log=None):
     system_text, standing, per_call = build_translation_call(d, text, src_type)
     total = 0.0
     for attempt in (1, 2):
+        t0 = time.monotonic()
         result, cost, tokens = providers.call(provider, model, system_text, standing, per_call,
                                               effort=d.get("effort", "off"))
         total += cost
         if log:
-            log(tokens, cost)
+            log(tokens, cost, (time.monotonic() - t0) * 1000)
         final, warnings = segtypes.from_model(result, text, ref_labels, src_type)
         if d.get("typography", True) and tgt.lower().startswith(("turk", "türk")):
             final = turkish_typography(final)
@@ -1016,8 +1065,8 @@ def translate_simple():
     if not keys.get_key(provider):
         return jsonify({"error": f"No API key for {provider}. Add one from Settings."}), 500
     try:
-        def log(tokens, cost):
-            spending.log_call(project_id, project_name, provider, model, effort, tokens, cost)
+        def log(tokens, cost, ms):
+            spending.log_call(project_id, project_name, provider, model, effort, tokens, cost, kind="translate", ms=ms)
         final, cost, tokens, warnings = translate_request(d, log)
         return jsonify({"final": final, "cost": cost, "tokens": tokens, "warnings": warnings})
     except Exception as e:
