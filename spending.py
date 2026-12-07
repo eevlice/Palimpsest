@@ -64,9 +64,10 @@ def summary():
     total_cost = 0.0
     total_calls = 0
     for r in rows:
-        key = (r.get("provider", "?"), r.get("model", "?"))
+        # night-mode (Message Batch) calls get a row of their own: half price, so they are told apart
+        key = (r.get("provider", "?"), r.get("model", "?"), bool(r.get("batch")))
         agg = by_model.setdefault(key, {
-            "provider": key[0], "model": key[1], "calls": 0, "cost": 0.0,
+            "provider": key[0], "model": key[1], "batch": key[2], "calls": 0, "cost": 0.0,
             "input": 0, "output": 0, "cache_read": 0, "cache_write": 0,
         })
         agg["calls"] += 1

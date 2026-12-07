@@ -63,8 +63,6 @@ the text by itself.
 - **Consistency read** (Haiku, at the end of a chapter): a list of suggestions, each with its evidence (the places
   in the text), for the translator to accept or not.
 - **Model-assisted find and replace** across the book.
-- **Translation in batches** (several paragraphs in one call).
-- **Night mode**: the batch translation through the provider's batch API, at half price, results by morning.
 
 ## Export
 

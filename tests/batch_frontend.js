@@ -59,17 +59,24 @@ async function fetchGroup(idx,model,effort){
   return {cost:0.004*ts.length, tokens:{}, results:ts.map(t=>LOG.groupBad[t]?{error:LOG.groupBad[t],cost:0.004}:{final:'TRG '+t,cost:0.004,warnings:[]})};
 }
 function stripMarker(s){ return s.replace(/^#+ /,''); }
+function neighborText(i,dir){ const j=i+dir; return j<0||j>=P.segments.length?'':P.segments[j]; }
+function memoryPairs(i){ return []; }
 function showTranslation(){} function updateProgress(){} function renderRail(){} function queueSave(){}
 function updateSegWarn(i){ LOG.warned.push(i); } function closeBatchBar(){} function railGoto(){}
 const $=id=>({classList:{toggle(){},add(){},remove(){}},innerHTML:'',set disabled(v){}});
 ${['needsTranslation', 'batchTargets', 'batchEffort', 'batchIndex', 'batchMs', 'fmtDuration', 'applyTranslation', 'groupable', 'batchJobs', 'batchGroup', 'batchOne', 'batchLabel', 'updateBatchUI'].map(fn).join('\n')}
+${line('const NIGHT_PART=')}
+${line('let NIGHT_PICK=')}
+${line('const nightModel=')}
+${line('const nightActive=')}
+${['nightWaves', 'nightLabel'].map(fn).join('\n')}
 const realGroupable=groupable; groupable=i=>LOG.group?realGroupable(i):false;   // off for the one-by-one tests
 ${line('const GROUP_MAX=')}
 ${line('const batchStep=')}
 ${block('window.startBatch=')}
 ${block('window.stopBatch=')}
 return {LOG, setP:p=>{P=p}, getP:()=>P, setWin:v=>{winStart=v}, batch:()=>BATCH, err:()=>BATCH_ERR,
-  batchTargets, batchJobs, batchEffort, batchMs, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch};`;
+  batchTargets, batchJobs, nightWaves, nightLabel, setNight:n=>{NIGHT=n}, nightActive, batchEffort, batchMs, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch};`;
 const api = new Function(code)();
 
 function project(n) {
@@ -159,6 +166,27 @@ function project(n) {
   await api.startBatch('page');
   api.LOG.groupDown = false; api.LOG.group = false;
   check('groups: the whole call failing sends every paragraph on its own', P.finals.every(f => f && f.startsWith('TR ')) && api.LOG.calls.length === 7, api.LOG.calls);
+
+  // night waves: each section's next part of 10 paragraphs in the same wave; a job carries its context
+  P = project(40); api.setP(P); api.setWin(0); api.LOG.group = false;
+  const waves = api.nightWaves(api.batchTargets('rest'), 'anthropic::m', 'p_t');
+  const firstOf = w => w.map(j => j.items[0].i);
+  check('night: wave 1 = each section\'s first part, wave 2 none left (sections of 10)', waves.length === 1
+        && firstOf(waves[0]).length === 40 && waves[0][0].after === P.segments[1] && waves[0][5].before === P.segments[4], waves.length);
+  P = project(60); for (let k = 0; k < 60; k++) if (k % 10 === 0 && k % 30 !== 0) P.segments[k] = 'Paragraph number ' + k + '.';
+  api.setP(P);
+  const w2 = api.nightWaves(api.batchTargets('rest'), 'anthropic::m', 'p_t');
+  check('night: two sections of 30 -> 3 waves, each with the two sections\' next 10',
+        w2.length === 3 && w2.every(w => w.length === 20) && firstOf(w2[1])[0] === 10 && firstOf(w2[1])[10] === 40, w2.map(firstOf));
+  P = project(30); api.setP(P); api.LOG.group = true;
+  const w3 = api.nightWaves(api.batchTargets('rest'), 'anthropic::m', 'p_t');
+  check('night: short paragraphs go as groups here too', w3[0][0].items.length === 8 && w3[0][0].after === P.segments[8], w3[0][0]);
+  api.LOG.group = false;
+  check('night: the progress label', api.nightLabel({status: 'running', wave: 3, done: 420, total: 1148, cost: 2.1})
+        === 'GECE ÇEVİRİSİ · dalga 3 · 420 / 1.148 ¶ · $2.10', api.nightLabel({status: 'running', wave: 3, done: 420, total: 1148, cost: 2.1}));
+  api.setNight({pid: 'p_t', status: 'running'});
+  check('night: a running night blocks a second batch', api.nightActive());
+  api.setNight(null);
 
   console.log(failed ? 'FAILED ' + failed : 'ALL PASS');
   process.exit(failed ? 1 : 0);

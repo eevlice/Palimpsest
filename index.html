@@ -224,6 +224,11 @@
     text-transform:uppercase;background:none;border:0;color:var(--ink-soft);cursor:pointer;}
   .tr-menu button{text-align:left;padding:9px 12px;border-bottom:1px solid var(--rule);}
   .tr-menu button:last-child{border-bottom:0;} .tr-menu button:hover{color:var(--ink);}
+  /* a switch for the two items above it: a small line box, ticked when on */
+  .tr-menu .tr-night{display:flex;align-items:center;gap:8px;white-space:nowrap;}
+  .tr-menu .tr-night::before{content:'';width:9px;height:9px;border:1px solid currentColor;flex:0 0 auto;}
+  .tr-menu .tr-night[aria-pressed="true"]{color:var(--ink);}
+  .tr-menu .tr-night[aria-pressed="true"]::before{background:linear-gradient(currentColor,currentColor) center/5px 5px no-repeat;}
   .tr-confirm{display:flex;align-items:center;gap:18px;font-family:'Spline Sans Mono',monospace;font-size:11px;
     letter-spacing:.04em;color:var(--ink);padding:0 0 12px;margin-bottom:10px;border-bottom:1px solid var(--rule);}
   .tr-confirm span{flex:0 1 auto;} .tr-confirm a{color:var(--pencil);}
@@ -849,7 +854,7 @@
           <span class="wn-label" id="win-label"></span>
           <button class="wn-btn" id="next-win">Sonraki →</button>
           <span class="tr-group"><button class="wn-btn" id="tr-page" onclick="askBatch('page')">BU SAYFAYI ÇEVİR</button><button class="wn-btn tr-more" id="tr-more" onclick="openBatchMenu(event)" title="Bu bölüm · kitabın kalanı" aria-label="Diğer kapsamlar"><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m6 9 6 6 6-6"/></svg></button>
-            <div class="tr-menu hidden" id="tr-menu"><button onclick="askBatch('section')">BU BÖLÜM</button><button onclick="askBatch('rest')">KİTABIN KALANI</button></div></span>
+            <div class="tr-menu hidden" id="tr-menu"><button onclick="askBatch('section')">BU BÖLÜM</button><button onclick="askBatch('rest')">KİTABIN KALANI</button><button class="tr-night" id="tr-night" onclick="toggleNightPick(event)" aria-pressed="false">GECE MODU · YARI FİYAT</button></div></span>
           <button class="wn-resume" id="jump-last"></button>
         </div>
         <div class="tr-confirm hidden" id="tr-confirm"></div>
@@ -1084,7 +1089,7 @@ function renderSpending(){
       data.by_model.forEach(r=>{
         const providerLabel=(MODEL_CATALOG.find(p=>p.provider===r.provider)||{}).label||r.provider;
         const tr=document.createElement('tr');
-        tr.innerHTML=`<td>${esc(providerLabel)}</td><td>${esc(r.model)}</td>
+        tr.innerHTML=`<td>${esc(providerLabel)}</td><td>${esc(r.model)}${r.batch?' · toplu':''}</td>
           <td class="num">${r.calls}</td><td class="num">${r.input}</td>
           <td class="num">${r.output}</td><td class="num">${r.cache_read}</td>
           <td class="num">$${r.cost.toFixed(4)}</td>`;
@@ -1161,7 +1166,7 @@ function refreshProjects(){
   });
 }
 function openProject(pid){
-  fetch('/project/'+encodeURIComponent(pid)).then(r=>r.json()).then(d=>{P=normalizeProject(d);enterWorkspace();});
+  fetch('/project/'+encodeURIComponent(pid)).then(r=>r.json()).then(d=>{P=normalizeProject(d);NIGHT=null;enterWorkspace();nightPoll();});
 }
 function renameProject(p){
   const name=prompt('Rename this book:',p.name);if(name===null)return;const t=name.trim();if(!t)return;
@@ -1566,6 +1571,7 @@ function openPreferences(){
 }
 $('home-btn').onclick=()=>{
   BATCH.stop=true; $('tr-confirm').classList.add('hidden');   // leaving the book stops its batch translation
+  clearTimeout(NIGHT_TIMER); NIGHT=null;                       // a night run goes on at the server; opening the book picks it up
   P=null;fileObj=null;$('analyze').disabled=true;$('pname').value='';
   drop.querySelector('.big').textContent='Drop your book here';
   drop.querySelector('p:not(.big)').textContent='or click to choose — .txt, .md, or .docx';
@@ -3370,10 +3376,12 @@ function fmtDuration(ms){
 }
 window.openBatchMenu=(e)=>{
   e.stopPropagation(); const m=$('tr-menu'); m.classList.toggle('hidden');
+  const nb=$('tr-night'); if(nb){ nb.classList.toggle('hidden',!nightModel(P.model)); nb.setAttribute('aria-pressed',String(NIGHT_PICK&&nightModel(P.model))); }
 };
 window.askBatch=async(scope)=>{
   $('tr-menu').classList.add('hidden');
-  if(BATCH.running) return;
+  if(BATCH.running||nightActive()) return;
+  if(NIGHT_PICK&&scope!=='page'&&nightModel(P.model)) return askNight(scope);
   const list=batchTargets(scope), bar=$('tr-confirm');
   const where={page:'Bu sayfada',section:'Bu bölümde',rest:'Kitapta'}[scope];
   if(!list.length){ bar.innerHTML=`<span>${where} çevrilmemiş paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`; bar.classList.remove('hidden'); return; }
@@ -3387,7 +3395,7 @@ window.askBatch=async(scope)=>{
 window.closeBatchBar=()=>{ $('tr-confirm').classList.add('hidden'); };
 window.startBatch=async(scope)=>{
   closeBatchBar();
-  if(BATCH.running) return;
+  if(BATCH.running||nightActive()) return;
   const model=P.model, pid=P.id;
   const list=batchTargets(scope), jobs=batchJobs(list,model,pid);
   BATCH={running:true,stop:false,total:list.length,done:0,cost:0,failed:[]};
@@ -3493,15 +3501,115 @@ async function batchGroup(job,model){
   updateBatchUI();
 }
 const batchStep=(job,model)=>job.items?batchGroup(job,model):batchOne(job,model);
-window.stopBatch=()=>{ if(BATCH.running){ BATCH.stop=true; updateBatchUI(); } };
+window.stopBatch=()=>{
+  if(nightActive()) return stopNight();
+  if(BATCH.running){ BATCH.stop=true; updateBatchUI(); }
+};
+
+// ---- night mode: the batch as Anthropic Message Batches (server /night/*), half price, answers within the hour as a
+// rule. Waves: each section's next part of NIGHT_PART paragraphs goes in the same batch; the next wave when its
+// answers are in. The run lives on the server, so a closed app or a sleeping computer goes on where it stopped.
+const NIGHT_PART=10, NIGHT_POLL=60000;
+let NIGHT_PICK=false, NIGHT=null, NIGHT_TIMER=null;   // NIGHT: {pid, status, wave, done, total, cost} of the open book's run
+const nightModel=m=>/^anthropic::/.test(m||'');
+const nightActive=()=>!!(NIGHT&&P&&NIGHT.pid===P.id&&(NIGHT.status==='running'||NIGHT.status==='stopping'));
+window.toggleNightPick=(e)=>{ e.stopPropagation(); NIGHT_PICK=!NIGHT_PICK; $('tr-night').setAttribute('aria-pressed',String(NIGHT_PICK)); };
+function nightWaves(list,model,pid){
+  const {secOf}=computeSections(P.segments,P.name), per=new Map();
+  for(const job of batchJobs(list,model,pid)){
+    const items=job.items||[{i:job.i,src:job.src}], first=items[0].i, last=items[items.length-1].i;
+    const j={items:items.map(x=>({i:x.i,src:x.src})),before:neighborText(first,-1),after:neighborText(last,1),
+             memory:memoryPairs(first),effort:batchEffort(first,model)};
+    if(!per.has(secOf[first])) per.set(secOf[first],[]);
+    per.get(secOf[first]).push(j);
+  }
+  const parts=[...per.values()].map(jobs=>{
+    const out=[]; let cur=[], n=0;
+    for(const j of jobs){ cur.push(j); n+=j.items.length; if(n>=NIGHT_PART){ out.push(cur); cur=[]; n=0; } }
+    if(cur.length) out.push(cur);
+    return out;
+  });
+  const waves=[];
+  for(let w=0;;w++){ const wave=parts.flatMap(p=>p[w]||[]); if(!wave.length) break; waves.push(wave); }
+  return waves;
+}
+function nightLabel(n){
+  const tr=x=>x.toLocaleString('tr-TR');
+  return `${n.status==='stopping'?'DURDURULUYOR':'GECE ÇEVİRİSİ'} · dalga ${n.wave} · ${tr(n.done)} / ${tr(n.total)} ¶ · $${n.cost.toFixed(2)}`;
+}
+async function askNight(scope){
+  const list=batchTargets(scope), bar=$('tr-confirm');
+  const where={section:'Bu bölümde',rest:'Kitapta'}[scope];
+  if(!list.length){ bar.innerHTML=`<span>${where} çevrilmemiş paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`; bar.classList.remove('hidden'); return; }
+  let est={cost:null};
+  try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(P.model))).json(); }catch(e){}
+  const cost=est.cost!=null?` · tahmini $${(est.cost*list.length/2).toFixed(2)}`:'';
+  bar.innerHTML=`<span>${list.length} paragraf · gece modu${cost} · yanıtlar genelde bir saat içinde</span>`+
+    `<button class="tr-go" onclick="startNight('${scope}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`;
+  bar.classList.remove('hidden');
+}
+window.startNight=async(scope)=>{
+  closeBatchBar();
+  if(BATCH.running||nightActive()) return;
+  const list=batchTargets(scope); if(!list.length) return;
+  const payload={model:P.model,id:P.id,name:P.name,source_lang:P.source_lang,target_lang:P.target_lang,
+    synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_examples:P.styleExamples,typography:P.typography!==false,
+    waves:nightWaves(list,P.model,P.id)};
+  let res,data;
+  try{ res=await fetch('/night/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}); data=await res.json(); }
+  catch(e){ data={error:'Server unreachable.'}; res={ok:false}; }
+  if(!res.ok){ const bar=$('tr-confirm'); bar.innerHTML=`<span>${esc(data.error||'Gece çevirisi başlamadı.')}</span><button onclick="closeBatchBar()">Kapat</button>`; bar.classList.remove('hidden'); return; }
+  NIGHT={pid:P.id,...data}; updateBatchUI();
+  clearTimeout(NIGHT_TIMER); NIGHT_TIMER=setTimeout(nightPoll,NIGHT_POLL);
+};
+// the open book's run, if it has one: answers in, the next look scheduled
+async function nightPoll(){
+  clearTimeout(NIGHT_TIMER);
+  if(!P) return;
+  const pid=P.id;
+  let data;
+  try{ data=await (await fetch('/night/status?id='+encodeURIComponent(pid))).json(); }catch(e){ data=null; }
+  if(!P||P.id!==pid) return;
+  if(data&&data.status==='none'){ NIGHT=null; updateBatchUI(); return; }
+  if(data){ NIGHT={pid,...data}; await nightApply(data); }
+  updateBatchUI();
+  if(!data||nightActive()) NIGHT_TIMER=setTimeout(nightPoll,NIGHT_POLL);
+}
+// answers into the project as drafts (one written meanwhile is kept), saved, then let go of on the server
+async function nightApply(data){
+  const res=data.results||[], bad=data.failed||[];
+  if(!res.length&&!bad.length) return;
+  const pid=P.id, model=data.model?'anthropic::'+data.model:P.model;
+  for(const r of res){
+    const i=batchIndex({i:r.i,src:r.src,pid});
+    if(i<0||!needsTranslation(i)){ P.cost+=r.cost; continue; }
+    const effort=batchEffort(i,model), one={final:r.final,cost:r.cost,tokens:{}};
+    applyTranslation(i,one,effort); delete BATCH_ERR[i];
+    showTranslation(i,one,model,effort,false);
+  }
+  for(const f of bad){ const i=batchIndex({i:f.i,src:f.src,pid}); if(i>=0){ BATCH_ERR[i]=f.error; updateSegWarn(i); } }
+  updateProgress(); renderRail();
+  clearTimeout(saveTimer);
+  let ok=false;
+  try{ ok=(await (await fetch('/save',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(projectForSave(P))})).json()).ok; }catch(e){}
+  if(!ok||!P||P.id!==pid) return;            // not saved: the server keeps them, the next look brings them again
+  try{ const d=await (await fetch('/night/ack',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({id:pid,results:res.length,failed:bad.length})})).json(); if(d.status==='none'&&NIGHT&&NIGHT.pid===pid) NIGHT=null; }catch(e){}
+}
+async function stopNight(){
+  try{ const d=await (await fetch('/night/stop',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:P.id})})).json();
+    if(d.status!=='none') NIGHT={pid:P.id,...d}; }catch(e){}
+  updateBatchUI();
+}
 function batchLabel(b){
   return `${b.stop?'DURDURULUYOR':'ÇEVRİLİYOR'} · ${b.done} / ${b.total} ¶ · $${b.cost.toFixed(2)}`;
 }
 function updateBatchUI(){
-  const run=BATCH.running;
-  if($('tr-stop')) $('tr-stop').classList.toggle('hidden',!run||BATCH.stop);
-  ['tr-page','tr-more'].forEach(id=>{ if($(id)) $(id).disabled=run; });
-  if(run){ if($('tk-label')) $('tk-label').textContent=batchLabel(BATCH); }
+  const run=BATCH.running, night=nightActive();
+  if($('tr-stop')) $('tr-stop').classList.toggle('hidden',night?NIGHT.status!=='running':(!run||BATCH.stop));
+  ['tr-page','tr-more'].forEach(id=>{ if($(id)) $(id).disabled=run||night; });
+  if(night){ if($('tk-label')) $('tk-label').textContent=nightLabel(NIGHT); }
+  else if(run){ if($('tk-label')) $('tk-label').textContent=batchLabel(BATCH); }
   else updateProgress();
 }
 function batchWarn(i){ return BATCH_ERR[i]?'Toplu çeviride hata: '+BATCH_ERR[i]:''; }
@@ -3595,7 +3703,7 @@ function updateProgress(){
   if($('running-cost'))$('running-cost').textContent=`$${(P.cost||0).toFixed(4)}`;
   const pa=total?Math.round(appr/total*100):0;
   const tkLabel=$('tk-label');
-  if(tkLabel) tkLabel.textContent=BATCH.running?batchLabel(BATCH):`%${pa} · ${appr} / ${total}`;
+  if(tkLabel) tkLabel.textContent=nightActive()?nightLabel(NIGHT):BATCH.running?batchLabel(BATCH):`%${pa} · ${appr} / ${total}`;
   drawStrip();
 }
 // DOM rather than canvas: blocks get their proportional widths and gaps from

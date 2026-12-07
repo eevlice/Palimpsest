@@ -1187,6 +1187,207 @@ def translate_group():
         return jsonify({"error": f"Translation failed: {e}"}), 500
 
 
+# --------------------------------------------------------------------------
+# Night mode ("gece modu"): the batch translation as Anthropic Message Batches, half price, answers within the
+# hour as a rule. The editor sends the jobs in waves (each section's next part in the same wave); a wave is one
+# Message Batch, the next one goes when its answers are in. The state lives in a file per project, so a closed app
+# or a sleeping computer picks up where it stopped: the batch keeps running at Anthropic meanwhile. Answers wait in
+# the state until the editor has put them into the project (/night/ack); the server never writes a project.
+# --------------------------------------------------------------------------
+NIGHT_DIR = os.path.join(CONFIG_DIR, "night")
+
+
+def _night_path(pid):
+    return os.path.join(NIGHT_DIR, re.sub(r"[^A-Za-z0-9_-]", "_", pid or "") + ".json")
+
+
+def night_load(pid):
+    try:
+        with open(_night_path(pid), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def night_save(st):
+    os.makedirs(NIGHT_DIR, exist_ok=True)
+    path = _night_path(st["project_id"])
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False)
+    os.replace(path + ".tmp", path)
+
+
+def _night_request(st, job):
+    """(custom_id, system, standing, per_call, effort) of one job: one paragraph, or a group of short ones."""
+    d = {**st["ctx"], "before": job.get("before", ""), "after": job.get("after", ""), "memory": job.get("memory", "")}
+    raws = [it["src"] for it in job["items"]]
+    if len(raws) > 1:
+        system_text, standing, per_call = group_call(d, raws)
+    else:
+        raw = raws[0].strip()
+        text = segtypes.to_prompt(raw)[0].strip()
+        system_text, standing, per_call = build_translation_call(d, text, segtypes.seg_type(raw))
+    return job["id"], system_text, standing, per_call, job.get("effort", "off")
+
+
+def night_submit(st):
+    """The next wave as one Message Batch: the jobs to try again first, then the next part of each section."""
+    jobs = st.pop("retry", []) + (st["waves"].pop(0) if st["waves"] else [])
+    st["retry"] = []
+    if not jobs or st["status"] != "running":
+        st["batch_id"], st["submitted"] = None, {}
+        if st["status"] == "running":
+            st["status"] = "done"
+        elif st["status"] == "stopping":
+            st["status"] = "stopped"
+        return
+    st["wave"] += 1
+    st["submitted"] = {j["id"]: j for j in jobs}
+    st["batch_id"] = providers.batch_submit(st["model"], [_night_request(st, j) for j in jobs])
+
+
+def night_collect(st):
+    """An ended batch's answers into the state: what checks out waits for the editor, what does not goes into the
+    next wave once more (a group's paragraph on its own), then is given up on."""
+    provider = "anthropic"
+    d = st["ctx"]
+    for cid, text, tokens, cost, err in providers.batch_results(st["batch_id"], st["model"]):
+        job = st["submitted"].get(cid)
+        if not job:
+            continue
+        items = job["items"]
+        if text is not None:
+            spending.log_call(st["project_id"], st["project_name"], provider, st["model"], job.get("effort", "off"),
+                              tokens, cost, kind="translate", paras=len(items) if len(items) > 1 else None, batch=True)
+            st["cost"] += cost
+        if text is None:
+            answers = [{"error": err or "yanıt yok"}] * len(items)
+        elif len(items) > 1:
+            answers = group_answers(d, [it["src"] for it in items], text)
+        else:
+            raw = items[0]["src"].strip()
+            ptext, labels = segtypes.to_prompt(raw)
+            final, warnings, leak = finish_answer(d, raw, text, ptext.strip(), labels, segtypes.seg_type(raw))
+            answers = [{"error": "model notu"} if leak and not job.get("again") else {"final": final, "warnings": warnings}]
+        shares = group_shares([it["src"] for it in items], cost) if len(items) > 1 else [cost]
+        for it, a, c in zip(items, answers, shares):
+            if "final" in a:
+                st["results"].append({"i": it["i"], "src": it["src"], "final": a["final"], "cost": c})
+                st["done"] += 1
+            elif job.get("again") or st["status"] != "running":
+                st["failed"].append({"i": it["i"], "src": it["src"], "error": a["error"]})
+                st["done"] += 1
+            else:
+                st["seq"] += 1
+                st["retry"].append({**job, "id": "r%d" % st["seq"], "items": [it], "again": True})
+    st["batch_id"], st["submitted"] = None, {}
+
+
+def night_tick(st):
+    """Look in on the running batch; collect and send the next wave when it has ended. Returns the state."""
+    if st.get("batch_id") and providers.batch_status(st["batch_id"]) == "ended":
+        night_collect(st)
+        night_submit(st)
+        night_save(st)
+    return st
+
+
+def night_public(st):
+    return {k: st[k] for k in ("status", "wave", "waves_total", "done", "total", "cost", "results", "failed", "model")}
+
+
+@app.route("/night/start", methods=["POST"])
+def night_start():
+    """d: the project's context (as for /translate_simple) and "waves": [[job]], job = {"items": [{"i", "src"}],
+    "before", "after", "memory", "effort"}."""
+    d = request.get_json()
+    provider, model = parse_model_key(d.get("model"))
+    pid = d.get("id", "")
+    if provider != "anthropic":
+        return jsonify({"error": "Gece modu yalnız Anthropic modelleriyle."}), 400
+    if not keys.get_key(provider):
+        return jsonify({"error": f"No API key for {provider}. Add one from Settings."}), 500
+    old = night_load(pid)
+    if old and old["status"] in ("running", "stopping"):
+        return jsonify({"error": "Bu kitapta bir gece çevirisi sürüyor."}), 409
+    waves, seq = [], 0
+    for wave in d.get("waves") or []:
+        jobs = []
+        for j in wave:
+            items = [{"i": it["i"], "src": it["src"]} for it in j.get("items") or [] if (it.get("src") or "").strip()]
+            if not items or (len(items) > 1 and not all(groupable(it["src"]) for it in items)):
+                continue
+            seq += 1
+            jobs.append({"id": "j%d" % seq, "items": items, "before": j.get("before", ""), "after": j.get("after", ""),
+                         "memory": j.get("memory", ""), "effort": j.get("effort", "off")})
+        if jobs:
+            waves.append(jobs)
+    if not waves:
+        return jsonify({"error": "Çevrilecek paragraf yok."}), 400
+    ctx = {k: d.get(k) for k in ("synopsis", "terms", "rules", "style_examples", "style_sample", "source_lang",
+                                 "target_lang", "typography") if d.get(k) is not None}
+    st = {"project_id": pid, "project_name": d.get("name", ""), "model": model, "ctx": ctx, "waves": waves,
+          "waves_total": len(waves), "wave": 0, "seq": seq, "retry": [], "batch_id": None, "submitted": {},
+          "results": [], "failed": [], "total": sum(len(j["items"]) for w in waves for j in w), "done": 0,
+          "cost": 0.0, "status": "running"}
+    try:
+        night_submit(st)
+    except Exception as e:
+        return jsonify({"error": f"Gece çevirisi başlamadı: {e}"}), 500
+    night_save(st)
+    return jsonify(night_public(st))
+
+
+@app.route("/night/status")
+def night_status():
+    st = night_load(request.args.get("id", ""))
+    if not st:
+        return jsonify({"status": "none"})
+    try:
+        night_tick(st)
+    except Exception as e:                  # offline, or Anthropic down: the state stays, the next look tries again
+        return jsonify({**night_public(st), "error": str(e)})
+    return jsonify(night_public(st))
+
+
+@app.route("/night/ack", methods=["POST"])
+def night_ack():
+    """The editor has put the first n answers (and m given-up paragraphs) into the project: they leave the state;
+    a finished run's state goes with its last answer."""
+    d = request.get_json()
+    st = night_load(d.get("id", ""))
+    if not st:
+        return jsonify({"status": "none"})
+    st["results"] = st["results"][int(d.get("results", 0)):]
+    st["failed"] = st["failed"][int(d.get("failed", 0)):]
+    if st["status"] in ("done", "stopped") and not st["results"] and not st["failed"]:
+        os.remove(_night_path(st["project_id"]))
+        return jsonify({"status": "none"})
+    night_save(st)
+    return jsonify(night_public(st))
+
+
+@app.route("/night/stop", methods=["POST"])
+def night_stop():
+    """DURDUR: the waves not sent are dropped, the running batch is cancelled; what it had already answered still
+    comes in (and is paid for)."""
+    st = night_load((request.get_json() or {}).get("id", ""))
+    if not st:
+        return jsonify({"status": "none"})
+    if st["status"] == "running":
+        st["status"] = "stopping"
+        st["waves"], st["retry"] = [], []
+        if st.get("batch_id"):
+            try:
+                providers.batch_cancel(st["batch_id"])
+            except Exception:
+                pass
+        else:
+            st["status"] = "stopped"
+        night_save(st)
+    return jsonify(night_public(st))
+
+
 VARIANT_SEP = re.compile(r"\s*/\s*|\s*;\s*|\s+or\s+", re.I)
 
 
