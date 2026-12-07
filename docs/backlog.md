@@ -55,6 +55,17 @@ Agreed, not built yet. Short items; add new ones here, remove them when they shi
 - **Glossary filter speed**: about 660 ms on a long book.
 - **Search bar and rail overflow** on narrow windows.
 
+## Translation (opened when the user needs it)
+
+Principle: a rule only for certain jobs; anything that needs interpretation goes to the model; no check ever changes
+the text by itself.
+
+- **Consistency read** (Haiku, at the end of a chapter): a list of suggestions, each with its evidence (the places
+  in the text), for the translator to accept or not.
+- **Model-assisted find and replace** across the book.
+- **Translation in batches** (several paragraphs in one call).
+- **Night mode**: the batch translation through the provider's batch API, at half price, results by morning.
+
 ## Export
 
 - **Contents field in Word** (Pandoc --toc or a Word TOC field), built from the translated headings.
