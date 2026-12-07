@@ -30,7 +30,9 @@ Local, single-user book translation tool. Flask backend + one vanilla-JS file fr
 - Anthropic cache is 1h TTL; cache_write prices in providers.py are 2x input to match. Keep them in sync if TTL changes.
 - Segmentation splits on blank lines only. Text without them becomes one giant segment (known limitation, user decided not to change it).
 - Glossary terms (P.terms, "src = tgt" lines) are matched on the SOURCE side only, word-boundary gated (short terms like "IP" must not match "skipped"). parseTerms() strips wrapping backticks/quotes the model adds.
-- Textareas cannot hold inline highlights; that is why the translation side uses a tag icon instead of word marks.
+- The translation box is a contenteditable div (plaintext-only), not a textarea, so an *italic* run shows in italics;
+  wireEdit() gives it a .value that reads and writes the markdown. The translation side still uses a tag icon
+  instead of word marks (the box is edited as text; marks inside it would be edited with it).
 - CSS alignment: glossary rows use flex:1 1 0 for src/tgt plus a fixed-width .glist-actions zone. The add row and entry rows must share the same padding/gap or dividers drift.
 
 ## Working agreements

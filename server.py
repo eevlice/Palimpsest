@@ -277,13 +277,18 @@ def style_examples(d):
     return out[:STYLE_MAX]
 
 
+REPEAT_RULE = ("When the same word or phrase comes back close by (an echo, a quotation, a question repeating it), "
+               "use the same {tgt} rendering for it.")
+
+
 def build_standing_context(synopsis, terms, rules, examples, src="English", tgt="Turkish"):
     """The part that stays IDENTICAL across calls — cacheable. examples: style_examples(), each given whole, as it
     is (not turned into a description of the style)."""
     parts = []
     if synopsis: parts.append(f"PROJECT BRIEF:\n{synopsis}")
     if terms: parts.append(f"TERM SHEET (translate these consistently):\n{terms}")
-    if rules: parts.append(f"RULES (follow strictly, no exceptions):\n{rules}")
+    # one rule always: paragraphs translated apart gave one echo two renderings ("make provisions" / "Make provisions?")
+    parts.append("RULES (follow strictly, no exceptions):\n" + (rules.rstrip() + "\n" if rules else "") + REPEAT_RULE.format(tgt=tgt))
     if len(examples) == 1 and not examples[0][0]:
         parts.append(f"STYLE TO MATCH:\n{examples[0][1]}")       # the one style sample, as it has always gone
     elif examples:
@@ -330,10 +335,13 @@ def _edge_snippet(text, chars, from_end):
     return (cut[:sp] + "…") if sp != -1 else (cut + "…")
 
 
-def build_per_call(tgt, text, before, after, memory, texts=None):
+def build_per_call(tgt, text, before, after, memory, texts=None, prev=None):
     """The part that changes per paragraph - NOT cached: the nearest approved pairs before it cut to 80 characters,
     220-character edges of the paragraphs before and after, the paragraph. (A wider context - whole neighbours, the translation before, related
-    approved pairs - was tried in December 2026 and dropped: a blind comparison found no difference at a higher cost.)"""
+    approved pairs - was tried in December 2026 and dropped: a blind comparison found no difference at a higher cost.)
+    prev: in a batch, the last paragraphs before this call (whole) with their translation, approved or a draft, so
+    that a phrase coming back is rendered the same way (an echo translated apart came out two ways); it takes the
+    place of the preceding edge."""
     if isinstance(memory, str):
         lines = [memory] if memory else []
     else:
@@ -345,6 +353,12 @@ def build_per_call(tgt, text, before, after, memory, texts=None):
                 lines.append(s_[:80] + " => " + f_[:80])
     parts = []
     if lines: parts.append("EARLIER APPROVED TRANSLATIONS (match these):\n" + "\n".join(lines))
+    shown = [(s_, t_) for s_, t_ in prev or [] if s_ and t_]
+    if shown:
+        parts.append(f"PREVIOUS PARAGRAPHS AND THEIR {tgt.upper()} TRANSLATION (CONTEXT ONLY, do NOT translate; "
+                     f"keep a word or phrase that comes back the same):\n"
+                     + "\n\n".join(f"{s_}\n=> {t_}" for s_, t_ in shown))
+        before = ""
     if before: parts.append(f"PRECEDING TEXT (context only, do NOT translate):\n{_edge_snippet(before, 220, True)}")
     if after: parts.append(f"FOLLOWING TEXT (context only, do NOT translate):\n{_edge_snippet(after, 220, False)}")
     if texts:
@@ -1030,8 +1044,20 @@ def build_translation_call(d, text, src_type, texts=None):
     after = segtypes.strip_for_context(d.get("after", "") or "")
     # an approved pair of the book among the style examples takes the place of the nearest approved pairs
     memory = "" if any(s_ for s_, _ in examples) else d.get("memory", "")
-    per_call = build_per_call(tgt, text, before, after, memory, texts)
+    per_call = build_per_call(tgt, text, before, after, memory, texts, prev_pairs(d.get("prev")))
     return system_text, standing, per_call
+
+
+def prev_pairs(prev):
+    """[(source, translation)] of the payload's "prev": [{"src", "tgt"}] in book order, at most PREV_MAX, as the
+    model sees them (markers stripped)."""
+    out = []
+    for p in (prev or [])[-PREV_MAX:]:
+        if isinstance(p, dict):
+            s_, t_ = segtypes.strip_for_context(p.get("src") or ""), segtypes.strip_for_context(p.get("tgt") or "")
+            if s_ and t_:
+                out.append((s_, t_))
+    return out
 
 
 def finish_answer(d, raw_text, result, text, ref_labels, src_type):
@@ -1044,21 +1070,18 @@ def finish_answer(d, raw_text, result, text, ref_labels, src_type):
     return final, warnings, segtypes.meta_leak(raw_text, final, tgt)
 
 
-# Short paragraphs go together in one call during a batch translation: the system text and the cached block are
-# the same as for one paragraph, so a group saves the per-call overhead (and the model's run-up) n-1 times.
-GROUP_MAX = 8
-GROUP_WORDS = 40                     # source words; shorter paragraphs may go with their neighbours
+# A batch translation sends consecutive paragraphs together, in one call: the model sees them side by side (a phrase
+# coming back keeps its rendering), and the system text and the cached block are paid once. The editor makes the
+# groups (up to 8 in a batch, 12 when the translator picks them, about 3.000 tokens of output).
+GROUP_MAX = 12
 GROUP_TYPES = ("para", "heading", "footnote", "blockquote")   # no special instructions in the system text
-TOGETHER_MAX = 12                    # paragraphs the translator picked to go together (dialogue): any length
+PREV_MAX = 2                         # paragraphs before a group shown with their translation
 GROUP_MARK = re.compile(r"^[ \t]*\[\[(\d+)\]\][ \t]*$", re.M)
 
 
-def groupable(raw_text, together=False):
-    """together: picked by the translator, so any length (the editor keeps a call's output near ~3.000 tokens)."""
+def groupable(raw_text):
     raw_text = (raw_text or "").strip()
-    words = len(segtypes.strip_marker(raw_text).split())
-    return (segtypes.seg_type(raw_text)["type"] in GROUP_TYPES
-            and 0 < words and (together or words < GROUP_WORDS))
+    return segtypes.seg_type(raw_text)["type"] in GROUP_TYPES and bool(segtypes.strip_marker(raw_text).split())
 
 
 def _length_odd(src, out):
@@ -1165,17 +1188,16 @@ def translate_simple():
 
 @app.route("/translate_group", methods=["POST"])
 def translate_group():
-    """Short paragraphs of a batch translation in one call (group_answers). d["texts"]: the paragraphs in book order;
-    before/after/memory as for one paragraph (of the first and the last). d["together"]: paragraphs the translator
-    selected to go together, of any length, up to TOGETHER_MAX. Never retried here: a paragraph whose answer does
-    not check out comes back with an error and the editor translates it on its own."""
+    """Consecutive paragraphs in one call (group_answers). d["texts"]: the paragraphs in book order;
+    before/after/memory as for one paragraph (of the first and the last); d["prev"]: the paragraphs before the group
+    with their translation. Never retried here: a paragraph whose answer does not check out comes back with an
+    error and the editor translates it on its own."""
     d = request.get_json()
     provider, model = parse_model_key(d.get("model"))
     raws = [t for t in (d.get("texts") or []) if (t or "").strip()]
     effort = d.get("effort", "off")
-    together = bool(d.get("together"))
-    if not 2 <= len(raws) <= (TOGETHER_MAX if together else GROUP_MAX) or not all(groupable(r, together) for r in raws):
-        return jsonify({"error": "Not a group of short paragraphs."}), 400
+    if not 2 <= len(raws) <= GROUP_MAX or not all(groupable(r) for r in raws):
+        return jsonify({"error": "Not a group of paragraphs."}), 400
     if not keys.get_key(provider):
         return jsonify({"error": f"No API key for {provider}. Add one from Settings."}), 500
     try:
@@ -1224,7 +1246,10 @@ def night_save(st):
 
 def _night_request(st, job):
     """(custom_id, system, standing, per_call, effort) of one job: one paragraph, or a group of short ones."""
-    d = {**st["ctx"], "before": job.get("before", ""), "after": job.get("after", ""), "memory": job.get("memory", "")}
+    done = st.get("texts", {})
+    prev = [{"src": p.get("src", ""), "tgt": p.get("tgt") or done.get(str(p.get("i")), "")} for p in job.get("prev") or []]
+    d = {**st["ctx"], "before": job.get("before", ""), "after": job.get("after", ""), "memory": job.get("memory", ""),
+         "prev": prev}
     raws = [it["src"] for it in job["items"]]
     if len(raws) > 1:
         system_text, standing, per_call = group_call(d, raws)
@@ -1278,6 +1303,7 @@ def night_collect(st):
         for it, a, c in zip(items, answers, shares):
             if "final" in a:
                 st["results"].append({"i": it["i"], "src": it["src"], "final": a["final"], "cost": c})
+                st.setdefault("texts", {})[str(it["i"])] = a["final"]   # the next wave's groups see it (prev)
                 st["done"] += 1
             elif job.get("again") or st["status"] != "running":
                 st["failed"].append({"i": it["i"], "src": it["src"], "error": a["error"]})
@@ -1324,7 +1350,9 @@ def night_start():
                 continue
             seq += 1
             jobs.append({"id": "j%d" % seq, "items": items, "before": j.get("before", ""), "after": j.get("after", ""),
-                         "memory": j.get("memory", ""), "effort": j.get("effort", "off")})
+                         "memory": j.get("memory", ""), "effort": j.get("effort", "off"),
+                         "prev": [{"i": p.get("i"), "src": p.get("src", ""), "tgt": p.get("tgt") or ""}
+                                  for p in (j.get("prev") or [])[-PREV_MAX:] if isinstance(p, dict)]})
         if jobs:
             waves.append(jobs)
     if not waves:

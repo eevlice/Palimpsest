@@ -64,7 +64,8 @@ long2 = "Later the wind rose over the grey water and " + "the gulls cried " * 8
 waves = [[{"items": [{"i": 1, "src": short[0]}, {"i": 2, "src": short[1]}, {"i": 3, "src": short[2]}],
            "before": "", "after": long1, "memory": [], "effort": "low"},
           {"items": [{"i": 4, "src": long1}], "before": short[2], "after": "", "memory": [], "effort": "low"}],
-         [{"items": [{"i": 9, "src": long2}], "before": "", "after": "", "memory": [], "effort": "low"}]]
+         [{"items": [{"i": 9, "src": long2}], "before": "", "after": "", "memory": [], "effort": "low",
+           "prev": [{"i": 3, "src": short[2], "tgt": ""}, {"i": 4, "src": long1, "tgt": ""}]}]]
 r = client.post("/night/start", json={**ctx, "model": "openai::gpt-6.1-sol", "waves": waves})
 check("start: Anthropic only", r.status_code == 400)
 st = client.post("/night/start", json={**ctx, "waves": waves}).get_json()
@@ -87,6 +88,9 @@ check("wave 2: the failed paragraph again on its own, first, then the next part"
       and "SEGMENT:\nNobody came." in B["batches"]["b2"][0][3] and "SEGMENT:\nLater the wind" in B["batches"]["b2"][1][3]
       and st["wave"] == 2, sent)
 log = [json.loads(l) for l in open(spending.LOG_FILE)]
+check("wave 2: a job sees the paragraphs before it with the translation the wave before brought",
+      "She waited.\n=> Bekledi." in B["batches"]["b2"][1][3] and "=> Liman o sabah sessizdi." in B["batches"]["b2"][1][3]
+      and "CONTEXT ONLY" in B["batches"]["b2"][1][3], B["batches"]["b2"][1][3])
 check("log: each request once, marked batch, a group with its paragraph count", len(log) == 2 and all(e["batch"] for e in log)
       and log[0]["paras"] == 3 and "ms" not in log[0] and abs(st["cost"] - 0.004) < 1e-9, log)
 rows = spending.summary()["by_model"]

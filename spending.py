@@ -102,8 +102,8 @@ ESTIMATE_MIN = 10
 
 def translation_average(provider, model):
     """What one paragraph's translation costs and takes with this model, for the batch estimate: the mean cost and
-    the median duration of the translation calls (marked kind "translate"; a group call counts as its paragraphs
-    for the cost and is left out of the duration; night (batch) calls are left out). Only code that marks the kind also
+    the median duration per paragraph of the translation calls (marked kind "translate"; a group call counts as its
+    paragraphs, its cost and its duration shared by them; night (batch) calls are left out). Only code that marks the kind also
     counts the uncached input, so unmarked calls are left out even after COST_FIXED_AT (a server started before
     the fix keeps logging them under-counted). Returns {"n", "cost", "ms_n", "ms"}; cost/ms None below ESTIMATE_MIN."""
     costs, times = [], []
@@ -114,8 +114,8 @@ def translation_average(provider, model):
         n = r.get("paras") or 1
         if ts >= COST_FIXED_AT:
             costs.extend([(r.get("cost", 0) or 0) / n] * n)        # a group call: its cost shared by its paragraphs
-        if ts >= TIMED_FROM and r.get("ms") and n == 1:
-            times.append(r["ms"])
+        if ts >= TIMED_FROM and r.get("ms"):
+            times.extend([r["ms"] / n] * n)
     times.sort()
     k = len(times)
     median = (times[k // 2] if k % 2 else (times[k // 2 - 1] + times[k // 2]) / 2) if k else None

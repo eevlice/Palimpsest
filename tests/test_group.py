@@ -24,12 +24,12 @@ def check(name, cond, extra=""):
 
 
 raws = ["# Chapter Two", "The lamp went out.", "She waited by the door[^3] until dawn.", "Nobody came."]
-check("groupable: short paragraphs, headings and footnotes",
-      all(server.groupable(r) for r in raws) and server.groupable("[^3]: A short note."))
-check("groupable: not a long paragraph, a table, a verse or an image",
-      not server.groupable("word " * 40) and not server.groupable("| a | b |\n|---|---|\n| c | d |")
+check("groupable: paragraphs of any length, headings and footnotes",
+      all(server.groupable(r) for r in raws) and server.groupable("[^3]: A short note.") and server.groupable("word " * 400))
+check("groupable: not a table, a verse or an image",
+      not server.groupable("| a | b |\n|---|---|\n| c | d |")
       and not server.groupable('::: {custom-style="Verse"}\nOne line\\\nTwo line\n:::')
-      and not server.groupable("![Görsel](fig.png)") and server.groupable("word " * 39))
+      and not server.groupable("![Görsel](fig.png)"))
 
 d = {"target_lang": "Turkish", "synopsis": "A synthetic test book.", "terms": "lamp = lamba",
      "before": "The evening before was quiet.", "after": "Morning came slowly.", "memory": []}
@@ -76,17 +76,29 @@ check("route: one call, every paragraph back with its share", len(calls) == 1 an
 last = json.loads(open(spending.LOG_FILE).read().strip().split("\n")[-1])
 check("route: logged once, as a translation of 4 paragraphs", last["kind"] == "translate" and last["paras"] == 4
       and last["cost"] == 0.012 and "ms" in last, last)
-r = client.post("/translate_group", json={**body, "texts": raws + ["word " * 50]})
-check("route: a long paragraph in the group is refused", r.status_code == 400)
 r = client.post("/translate_group", json={**body, "texts": raws[:1]})
 check("route: one paragraph is not a group", r.status_code == 400)
 long_one = "She said " + "word " * 80 + "and left."
-r = client.post("/translate_group", json={**body, "together": True, "texts": raws + [long_one]})
-check("route, together (a selection): a long paragraph goes too", r.status_code == 200, r.get_json())
-r = client.post("/translate_group", json={**body, "together": True, "texts": ["Line %d." % k for k in range(13)]})
-check("route, together: at most 12 paragraphs", r.status_code == 400)
-r = client.post("/translate_group", json={**body, "together": True, "texts": raws + ["| a | b |\n|---|---|\n| c | d |"]})
-check("route, together: never a table or a verse", r.status_code == 400)
+r = client.post("/translate_group", json={**body, "texts": raws + [long_one]})
+check("route: a long paragraph goes too", r.status_code == 200, r.get_json())
+r = client.post("/translate_group", json={**body, "texts": ["Line %d." % k for k in range(13)]})
+check("route: at most 12 paragraphs", r.status_code == 400)
+r = client.post("/translate_group", json={**body, "texts": raws + ["| a | b |\n|---|---|\n| c | d |"]})
+check("route: never a table or a verse", r.status_code == 400)
+
+# the consistency rule in the cached block; the paragraphs before a group with their translation in the per-call part
+check("standing: the repeat rule, after the book's own rules, the same block every call",
+      standing.rstrip().endswith(server.REPEAT_RULE.format(tgt="Turkish")) and "RULES" in standing)
+_, st_r, _ = server.build_translation_call({**d, "rules": "Keep names."}, "x", {"type": "para"})
+check("standing: the book's rules first", "Keep names.\n" + server.REPEAT_RULE.format(tgt="Turkish") in st_r)
+prev = [{"src": "Old para one.", "tgt": "Eski bir."}, {"src": "She had to make provisions.", "tgt": "Hazırlık yapmalıydı."}]
+_, _, pc = server.build_translation_call({**d, "prev": prev}, "", {"type": "para"}, ["Make provisions?", "Yes."])
+check("per call: the last 2 paragraphs before, whole, with their translation; no preceding edge then",
+      "CONTEXT ONLY" in pc and "She had to make provisions.\n=> Hazırlık yapmalıydı." in pc and "Old para one" in pc
+      and "PRECEDING TEXT" not in pc and pc.index("CONTEXT ONLY") < pc.index("SEGMENTS:"), pc)
+_, _, pc1 = server.build_translation_call({**d, "prev": [{"src": "Lost one.", "tgt": ""}]}, "", {"type": "para"}, ["Yes."])
+check("per call: a paragraph before without a translation is left out", "Lost one" not in pc1 and "PRECEDING TEXT" in pc1)
+check("per call: no translation before, the edge as before", "CONTEXT ONLY" not in per_call and "PRECEDING TEXT" in per_call)
 
 # the estimate: a group call counts as its paragraphs for the cost, and stays out of the duration
 open(spending.LOG_FILE, "w").close()
@@ -95,8 +107,11 @@ for k in range(10):
 spending.log_call("p1", "t", "anthropic", "claude-opus-5-5", "low", {}, 0.020, kind="translate", ms=30000, paras=5)
 spending.log_call("p1", "t", "anthropic", "claude-opus-5-5", "low", {}, 0.005, kind="translate", batch=True)
 avg = spending.translation_average("anthropic", "claude-opus-5-5")
-check("estimate: per paragraph, a group shared out, night calls left out",
-      avg["n"] == 15 and abs(avg["cost"] - 0.12 / 15) < 1e-12 and avg["ms"] == 8000 and avg["ms_n"] == 10, avg)
+check("estimate: per paragraph, a group shared out (cost and time), night calls left out",
+      avg["n"] == 15 and abs(avg["cost"] - 0.12 / 15) < 1e-12 and avg["ms"] == 8000 and avg["ms_n"] == 15, avg)
+spending.log_call("p1", "t", "anthropic", "claude-opus-5-5", "low", {}, 0.040, kind="translate", ms=36000, paras=8)
+check("estimate: the duration per paragraph, a group's shared by its paragraphs",
+      spending.translation_average("anthropic", "claude-opus-5-5")["ms"] == 6000)
 
 import shutil
 shutil.rmtree(HOME, ignore_errors=True)

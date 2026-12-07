@@ -353,6 +353,11 @@
     grid-column:1 / -1;margin-bottom:-6px;}
   .tgt-area{display:flex;flex-direction:column;gap:8px;}
   .tgt-edit{min-height:120px;overflow:hidden;}
+  /* the translation box: editable text that can show an italic run (a textarea cannot), looking like a textarea */
+  div.tgt-edit{font-family:'Newsreader',serif;font-size:16px;line-height:1.6;color:var(--ink);background:rgba(255,255,255,.5);
+    border:1px solid var(--rule);padding:11px 13px;width:100%;box-sizing:border-box;white-space:pre-wrap;overflow-wrap:anywhere;cursor:text;}
+  div.tgt-edit:focus{outline:2px solid var(--thread);outline-offset:1px;background:#fffdf8;}
+  div.tgt-edit:empty::before{content:attr(data-ph);color:var(--ink-soft);}
   .placeholder{color:var(--ink-soft);font-style:italic;}
   .seg-actions{display:flex;gap:8px;align-items:center;flex-wrap:nowrap;width:100%;}
   .seg-actions .seg-btn{white-space:nowrap;flex:0 0 auto;}
@@ -2197,12 +2202,12 @@ function showGlossAddTip(x,y,segIndex,text){
   tip.onclick=()=>{ hideGlossAddTip(); openGlossModal(segIndex,text); };
 }
 document.addEventListener('mouseup',e=>{
-  if(!e.target.classList||!e.target.classList.contains('tgt-edit')){
-    if(!e.target.closest('.gloss-add-tip')) hideGlossAddTip();
+  const ta=e.target.closest&&e.target.closest('.tgt-edit');
+  if(!ta){
+    if(!e.target.closest||!e.target.closest('.gloss-add-tip')) hideGlossAddTip();
     return;
   }
-  const ta=e.target;
-  const selText=ta.value.slice(ta.selectionStart,ta.selectionEnd).trim();
+  const selText=(ta.tagName==='TEXTAREA'?ta.value.slice(ta.selectionStart,ta.selectionEnd):String(getSelection())).trim();
   if(!selText){ hideGlossAddTip(); return; }
   const i=parseInt(ta.id.slice(5),10);
   showGlossAddTip(e.clientX,e.clientY,i,selText);
@@ -2358,8 +2363,34 @@ async function cleanGlossary(){
   finally{ btn.disabled=false; }
 }
 
+// THE TRANSLATION BOX: the markdown of a translation shown with its italic runs set in italic (*word* -> word in
+// italics), edited as text (plaintext-only: Enter is a line break, a paste comes as plain text). Its .value is the
+// markdown again: an italic run comes back between asterisks, so the project keeps what it always kept. An italic
+// typed as *…* turns italic when the box is left.
+const ITALIC=/(^|[^*\\])\*(?!\*)(?=\S)([^*\n]*?\S)\*(?!\*)/g;
+function mdView(t){ return esc(t||'').replace(ITALIC,(m,a,b)=>a+'<em>'+b+'</em>'); }
+function editText(el){
+  let out='';
+  for(const n of el.childNodes){
+    if(n.nodeType===3) out+=n.nodeValue;
+    else if(n.nodeName==='BR') out+='\n';
+    else if(n.nodeName==='EM'||n.nodeName==='I'){ const t=n.textContent; out+=t?'*'+t+'*':''; }
+    else out+=(n.nodeName==='DIV'&&out&&!out.endsWith('\n')?'\n':'')+editText(n);
+  }
+  return out;
+}
+function tgtEditHTML(i,text,ph){
+  return `<div class="tgt-edit" id="edit-${i}" contenteditable="plaintext-only" role="textbox" aria-multiline="true" spellcheck="true"${ph?` data-ph="${esc(ph)}"`:''}>${mdView(text)}</div>`;
+}
+function wireEdit(el){
+  if(!el||el.tagName==='TEXTAREA'||el._wired) return el;
+  el._wired=true;
+  Object.defineProperty(el,'value',{configurable:true,get(){ return editText(el); },set(v){ el.innerHTML=mdView(v); }});
+  el.addEventListener('blur',()=>{ const v=editText(el), h=mdView(v); if(el.innerHTML!==h) el.innerHTML=h; });
+  return el;
+}
 function autoGrow(el){
-  if(!el) return;
+  if(!el||el.tagName!=='TEXTAREA') return;
   el.style.height='auto';
   el.style.height=(el.scrollHeight+4)+'px';
 }
@@ -3161,7 +3192,7 @@ function renderWindow(){
     if(P.finals[i]!==null){
       const costTag=(P.segCost&&P.segCost[i]!=null)?costTagHTML(P.segCost[i]):'';
       right=(ty.type==='table'&&gridFits(i)?`<div class="tab-box">${gridHTML(i,P.finals[i])}</div>`
-        :`<textarea class="tgt-edit" id="edit-${i}">${esc(P.finals[i])}</textarea>`)+segActionsHTML(i,costTag);
+        :tgtEditHTML(i,P.finals[i]))+segActionsHTML(i,costTag);
     }else{
       right=`<div class="placeholder"></div>
         <div class="seg-actions">
@@ -3190,7 +3221,7 @@ function renderWindow(){
       <div class="src">${ty.type==='table'?`<div class="tab-box">${tableHTML(P.segments[i])}</div>`:renderSource(i)}${quoteNote}</div><div class="tgt-area">${right}</div><div class="seg-warn" id="warn-${i}"></div>${mergeCtl}`;
     c.appendChild(div);
     if(P.finals[i]!==null){
-      const ed=$('edit-'+i);
+      const ed=wireEdit($('edit-'+i));
       if(ed) ed.oninput=()=>{P.finals[i]=ed.value;autoGrow(ed);updateSegWarn(i);queueSave();};
       else bindGrid(i,div);
       updateSegWarn(i);
@@ -3284,7 +3315,7 @@ window.writeSeg=(i)=>{
     renderWindow();queueSave();return;
   }
   const area=$('seg-'+i).querySelector('.tgt-area');
-  area.innerHTML=`<textarea class="tgt-edit" id="edit-${i}" placeholder="Çevirinizi yazın…"></textarea>
+  area.innerHTML=`${tgtEditHTML(i,'','Çevirinizi yazın…')}
     <div class="seg-actions">
       <button class="seg-btn icon approve" onclick="approveSeg(${i})" title="Bu paragrafı onayla">${ICON.check}</button>
       ${glossFlagBtn(i)}
@@ -3292,7 +3323,7 @@ window.writeSeg=(i)=>{
       <button class="seg-btn icon" onclick="runSeg(${i})" title="Bunun yerine makine ile çevir">${ICON.translate}</button>
     </div>`;
   P.finals[i]='';P.approved[i]=false;
-  const wed=$('edit-'+i);wed.oninput=()=>{P.finals[i]=wed.value;autoGrow(wed);updateSegWarn(i);queueSave();};
+  const wed=wireEdit($('edit-'+i));wed.oninput=()=>{P.finals[i]=wed.value;autoGrow(wed);updateSegWarn(i);queueSave();};
   onModelChange(i);
   $('edit-'+i).focus();
   renderRail();queueSave();
@@ -3333,14 +3364,14 @@ function showTranslation(i,data,model,effort,reveal){
   const tk=data.tokens||{};
   const cacheInfo=tk.cache_read?`<span class="seg-cache" title="Bağlam önbellekten okundu">${ICON.bolt}</span>`:'';
   if(reveal) SEG_EXTRA_OPEN[i]=true;
-  area.innerHTML=`<textarea class="tgt-edit" id="edit-${i}">${esc(data.final)}</textarea>${segActionsHTML(i,costTagHTML(data.cost,cacheInfo))}`;
+  area.innerHTML=`${tgtEditHTML(i,data.final)}${segActionsHTML(i,costTagHTML(data.cost,cacheInfo))}`;
   // restore selected model + effort in the new controls; onModelChange runs
   // last so it can still force effort off if the model doesn't support it
   const newSel=$('msel-'+i);if(newSel)newSel.value=model;
   setSegEffort(i,effort);
   onModelChange(i);
   if(reveal) revealSegExtraThenCollapse(i);
-  const ned=$('edit-'+i);ned.oninput=()=>{P.finals[i]=ned.value;autoGrow(ned);updateSegWarn(i);queueSave();};autoGrow(ned);updateSegWarn(i);
+  const ned=wireEdit($('edit-'+i));ned.oninput=()=>{P.finals[i]=ned.value;autoGrow(ned);updateSegWarn(i);queueSave();};autoGrow(ned);updateSegWarn(i);
   seg.classList.remove('done');
 }
 window.runSeg=async(i)=>{
@@ -3405,8 +3436,17 @@ function batchIndex(job){
   let best=-1; P.segments.forEach((s,k)=>{ if(s===job.src&&(best<0||Math.abs(k-job.i)<Math.abs(best-job.i))) best=k; });
   return best;
 }
-// a batch of n: the first call alone (it warms the cache), then the rest in waves of BATCH_PARALLEL; callMs a call's median
-function batchMs(n,callMs){ return n>0?callMs*(1+Math.ceil((n-1)/BATCH_PARALLEL)):0; }
+// a batch's duration as it runs: the first call alone (it warms the cache), then the sections BATCH_PARALLEL at a
+// time, each one's calls one after another. lanes: per section, the paragraphs of each call; msPara: the median
+// time per paragraph (a group's call takes about its paragraphs' worth)
+function batchMs(lanes,msPara){
+  if(!lanes.length) return 0;
+  const sum=a=>a.reduce((x,y)=>x+y,0), first=lanes[0][0]*msPara, t=Array(BATCH_PARALLEL).fill(first);
+  t[0]+=sum(lanes[0].slice(1))*msPara;
+  for(let k=1;k<lanes.length;k++){ const w=t.indexOf(Math.min(...t)); t[w]+=sum(lanes[k])*msPara; }
+  return Math.max(...t);
+}
+const jobSizes=jobs=>batchLanes(jobs).map(l=>l.map(j=>j.items?j.items.length:1));
 // rough on purpose: the figure is a median, not a promise
 function fmtDuration(ms){
   const m=Math.round(ms/60000);
@@ -3442,7 +3482,7 @@ window.askBatch=async(scope,mode)=>{
   const cost=est.cost!=null?` · tahmini $${(est.cost*list.length).toFixed(2)}`:'';
   const ok=list.filter(i=>P.finals[i]!=null&&P.approved[i]).length, hand=list.filter(handEdited).length;
   const lost=mode==='new'?[]:[ok&&`${trPoss(ok)} onaylı`,hand&&`${trPoss(hand)} elle düzeltilmiş`].filter(Boolean);
-  show(`<span>${list.length} paragraf${lost.length?' · '+lost.join(', '):''}${cost} · ${fmtDuration(batchMs(batchJobs(list,P.model,P.id,scope==='sel').length,est.ms))}</span>`+
+  show(`<span>${list.length} paragraf${lost.length?' · '+lost.join(', '):''}${cost} · ${fmtDuration(batchMs(jobSizes(batchJobs(list,P.model,P.id,scope==='sel')),est.ms))}</span>`+
     `<button class="tr-go" onclick="startBatch('${scope}','${mode}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`);
 };
 // the two re-translation choices for a scope; from the menu with the scopes to pick from in front
@@ -3470,12 +3510,13 @@ window.startBatch=async(scope,mode='new')=>{
   if(scope==='sel'){ MERGE_SEL=[]; SEL_ANCHOR=null; updateRail(); }
   BATCH={running:true,stop:false,total:list.length,done:0,cost:0,failed:[]};
   updateBatchUI();
-  let next=0;
-  const worker=async()=>{ while(!BATCH.stop&&next<jobs.length) await batchStep(jobs[next++],model); };
-  // the first call alone: on a cold cache it writes the standing block once, and the parallel calls after it read
-  // that block (3 calls started together each paid the write, ~$0.01 apiece with Opus)
-  if(jobs.length) await batchStep(jobs[next++],model);
-  await Promise.all(Array.from({length:BATCH_PARALLEL},worker));
+  // sections BATCH_PARALLEL at a time, a section's calls one after another. The first call alone: on a cold cache it
+  // writes the standing block once, and the calls after it read that block (3 started together each paid the write)
+  const lanes=batchLanes(jobs); let nextLane=0, head=null;
+  const runLane=async lane=>{ for(const j of lane){ if(BATCH.stop) return; await batchStep(j,model); } };
+  if(lanes.length){ head=lanes[nextLane++]; await batchStep(head.shift(),model); }
+  const worker=async own=>{ if(own) await runLane(own); while(!BATCH.stop&&nextLane<lanes.length) await runLane(lanes[nextLane++]); };
+  await Promise.all(Array.from({length:BATCH_PARALLEL},(_,k)=>worker(k===0?head:null)));
   BATCH.running=false; BATCH.stop=false;
   updateBatchUI();
   if(BATCH.failed.length&&P&&P.id===pid){
@@ -3507,48 +3548,53 @@ async function batchOne(job,model){
     }
   }
 }
-// short paragraphs next to each other go in one call (server.translate_group): mirrors server.groupable
-const GROUP_MAX=8, GROUP_WORDS=40, GROUP_TYPES=['para','heading','footnote','blockquote'];
-function groupable(i){
-  if(!GROUP_TYPES.includes(typeOf(i).type)) return false;
-  const w=stripMarker(P.segments[i]).trim().split(/\s+/).filter(Boolean).length;
-  return w>0&&w<GROUP_WORDS;
-}
-// the batch's calls in book order: a run of short paragraphs, next to each other in the book and with the same
-// effort, becomes one group of up to GROUP_MAX; everything else goes alone
-const TOGETHER_MAX=12, TOGETHER_TOKENS=3000, OUT_PER_WORD=2.5;   // a Turkish translation's tokens per source word, roughly
-function togetherJobs(list,pid){
-  const jobs=[]; let cur=null;
-  const close=()=>{ if(cur) jobs.push(cur.items.length>1?{items:cur.items,pid,together:true}:{...cur.items[0],pid}); cur=null; };
-  for(const i of list){
-    const words=stripMarker(P.segments[i]).trim().split(/\s+/).filter(Boolean).length, out=words*OUT_PER_WORD;
-    if(!GROUP_TYPES.includes(typeOf(i).type)){ close(); jobs.push({i,src:P.segments[i],pid}); continue; }
-    if(cur&&cur.last===i-1&&cur.items.length<TOGETHER_MAX&&cur.out+out<=TOGETHER_TOKENS){ cur.items.push({i,src:P.segments[i]}); cur.last=i; cur.out+=out; continue; }
-    close(); cur={items:[{i,src:P.segments[i]}],last:i,out};
-  }
-  close();
-  return jobs;
-}
+// A batch sends consecutive paragraphs of one section together, in one call (server.translate_group): the model
+// sees them side by side, so a phrase coming back keeps its rendering (translated apart, an echo of "make
+// provisions" came out two ways). Up to GROUP_MAX paragraphs (TOGETHER_MAX when the translator picked them) or
+// about GROUP_TOKENS of output; a table, a verse, an image or a gap goes alone. Mirrors server.groupable.
+const GROUP_MAX=8, TOGETHER_MAX=12, GROUP_TOKENS=3000, OUT_PER_WORD=2.5;   // a Turkish translation's tokens per source word, roughly
+const GROUP_TYPES=['para','heading','footnote','blockquote'], PREV_MAX=2;
+function groupable(i){ return GROUP_TYPES.includes(typeOf(i).type)&&stripMarker(P.segments[i]).trim().length>0; }
+// the batch's calls in book order, each with its section (sec)
 function batchJobs(list,model,pid,together){
-  if(together) return togetherJobs(list,pid);
-  const jobs=[]; let cur=null;
-  const close=()=>{ if(cur) jobs.push(cur.items.length>1?{items:cur.items,pid}:{...cur.items[0],pid}); cur=null; };
+  const {secOf}=computeSections(P.segments,P.name), max=together?TOGETHER_MAX:GROUP_MAX, jobs=[]; let cur=null;
+  const close=()=>{ if(cur) jobs.push(cur.items.length>1?{items:cur.items,pid,sec:cur.sec}:{...cur.items[0],pid,sec:cur.sec}); cur=null; };
   for(const i of list){
-    const eff=batchEffort(i,model);
-    if(groupable(i)){
-      if(cur&&cur.last===i-1&&cur.effort===eff&&cur.items.length<GROUP_MAX){ cur.items.push({i,src:P.segments[i]}); cur.last=i; continue; }
-      close(); cur={items:[{i,src:P.segments[i]}],last:i,effort:eff};
-    }else{ close(); jobs.push({i,src:P.segments[i],pid}); }
+    const sec=secOf[i], eff=batchEffort(i,model), out=stripMarker(P.segments[i]).trim().split(/\s+/).filter(Boolean).length*OUT_PER_WORD;
+    if(!groupable(i)){ close(); jobs.push({i,src:P.segments[i],pid,sec}); continue; }
+    if(cur&&cur.last===i-1&&cur.sec===sec&&(together||cur.effort===eff)&&cur.items.length<max&&cur.out+out<=GROUP_TOKENS){
+      cur.items.push({i,src:P.segments[i]}); cur.last=i; cur.out+=out; continue; }
+    close(); cur={items:[{i,src:P.segments[i]}],last:i,sec,effort:eff,out};
   }
   close();
   return jobs;
 }
-async function fetchGroup(idx,model,effort,together){
+// the jobs by section, sections in book order: a section's calls go one after another, so each group is sent once
+// the one before it has landed and sees its translation (prevPairs)
+function batchLanes(jobs){
+  const m=new Map();
+  for(const j of jobs){ if(!m.has(j.sec)) m.set(j.sec,[]); m.get(j.sec).push(j); }
+  return [...m.values()];
+}
+// the paragraphs just before a group (up to PREV_MAX, not across a heading) with their translation, approved or a
+// draft; tgt '' when there is none yet (the night run fills it from the wave before)
+function prevPairs(first){
+  const out=[];
+  if(typeOf(first).type==='heading') return out;
+  for(let k=first-1;k>=0&&out.length<PREV_MAX;k--){
+    const t=typeOf(k).type;
+    if(t==='heading') break;
+    if(t==='image') continue;
+    out.unshift({i:k,src:P.segments[k],tgt:P.finals[k]||P.drafts[k]||''});
+  }
+  return out;
+}
+async function fetchGroup(idx,model,effort){
   const first=idx[0], last=idx[idx.length-1];
   const payload={model,effort,id:P.id,name:P.name,source_lang:P.source_lang,target_lang:P.target_lang,
     synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_examples:P.styleExamples,
     texts:idx.map(i=>P.segments[i]),before:neighborText(first,-1),after:neighborText(last,1),
-    memory:memoryPairs(first),typography:P.typography!==false,together:!!together};
+    memory:memoryPairs(first),prev:prevPairs(first).filter(x=>x.tgt),typography:P.typography!==false};
   let res,data;
   try{
     res=await fetch('/translate_group',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
@@ -3567,7 +3613,7 @@ async function batchGroup(job,model){
   if(live.length<2){ for(const it of live) await batchOne(it,model); updateBatchUI(); return; }
   const effort=batchEffort(live[0].i,model);
   let data=null;
-  try{ data=await fetchGroup(live.map(it=>it.i),model,effort,job.together); BATCH.cost+=data.cost; }catch(e){}
+  try{ data=await fetchGroup(live.map(it=>it.i),model,effort); BATCH.cost+=data.cost; }catch(e){}
   const redo=[];
   live.forEach((it,k)=>{
     const r=data&&data.results&&data.results[k];
@@ -3602,30 +3648,21 @@ window.stopBatch=()=>{
 };
 
 // ---- night mode: the batch as Anthropic Message Batches (server /night/*), half price, answers within the hour as a
-// rule. Waves: each section's next part of NIGHT_PART paragraphs goes in the same batch; the next wave when its
+// rule. Waves: each section's next group goes in the same batch; the next wave when its
 // answers are in. The run lives on the server, so a closed app or a sleeping computer goes on where it stopped.
-const NIGHT_PART=10, NIGHT_POLL=60000, NIGHT_WAVE_MS=4*60000;   // a wave took 2-6 min in the measurement of 7 Dec 2026
+const NIGHT_POLL=60000, NIGHT_WAVE_MS=4*60000;   // a wave took 2-6 min in the measurement of 7 Dec 2026
 let NIGHT_PICK=false, NIGHT=null, NIGHT_TIMER=null;   // NIGHT: {pid, status, wave, done, total, cost} of the open book's run
 const nightModel=m=>/^anthropic::/.test(m||'');
 const nightActive=()=>!!(NIGHT&&P&&NIGHT.pid===P.id&&(NIGHT.status==='running'||NIGHT.status==='stopping'));
 window.toggleNightPick=(e)=>{ e.stopPropagation(); NIGHT_PICK=!NIGHT_PICK; $('tr-night').setAttribute('aria-pressed',String(NIGHT_PICK)); };
 function nightWaves(list,model,pid){
-  const {secOf}=computeSections(P.segments,P.name), per=new Map();
-  for(const job of batchJobs(list,model,pid)){
+  const lanes=batchLanes(batchJobs(list,model,pid)).map(lane=>lane.map(job=>{
     const items=job.items||[{i:job.i,src:job.src}], first=items[0].i, last=items[items.length-1].i;
-    const j={items:items.map(x=>({i:x.i,src:x.src})),before:neighborText(first,-1),after:neighborText(last,1),
-             memory:memoryPairs(first),effort:batchEffort(first,model)};
-    if(!per.has(secOf[first])) per.set(secOf[first],[]);
-    per.get(secOf[first]).push(j);
-  }
-  const parts=[...per.values()].map(jobs=>{
-    const out=[]; let cur=[], n=0;
-    for(const j of jobs){ cur.push(j); n+=j.items.length; if(n>=NIGHT_PART){ out.push(cur); cur=[]; n=0; } }
-    if(cur.length) out.push(cur);
-    return out;
-  });
+    return {items:items.map(x=>({i:x.i,src:x.src})),before:neighborText(first,-1),after:neighborText(last,1),
+            memory:memoryPairs(first),effort:batchEffort(first,model),prev:prevPairs(first)};
+  }));
   const waves=[];
-  for(let w=0;;w++){ const wave=parts.flatMap(p=>p[w]||[]); if(!wave.length) break; waves.push(wave); }
+  for(let w=0;;w++){ const wave=lanes.flatMap(l=>l[w]?[l[w]]:[]); if(!wave.length) break; waves.push(wave); }
   return waves;
 }
 function nightLabel(n){
