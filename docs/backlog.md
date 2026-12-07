@@ -54,10 +54,6 @@ Agreed, not built yet. Short items; add new ones here, remove them when they shi
   {.bolum} on the book's headings).
 - **Glossary filter speed**: about 660 ms on a long book.
 - **Search bar and rail overflow** on narrow windows.
-- **Context comparison on corrected paragraphs only**: once drafts have built up (P.drafts, kept since 4ccba57), run
-  scripts/compare_context.py again (eski vs yeni, chrF) only on paragraphs whose approved text differs from the draft.
-  The first run (2026-12-04) compared against approvals of old-context drafts, which favours the old context; the
-  "Geniş bağlam" setting stays off by default until this says otherwise.
 
 ## Export
 

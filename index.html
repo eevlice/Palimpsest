@@ -802,7 +802,6 @@
       <label>Kurallar — katı kısıtlamalar, satır satır</label>
       <textarea id="d-rules" class="mono-sm" style="min-height:90px;"></textarea>
       <label class="typo-opt"><input type="checkbox" id="d-typo"> Tırnak ve üç nokta Türkçe dizilsin (“ ” ‘ ’ …)</label>
-      <label class="typo-opt" title="Komşu paragraflar tam, önceki paragrafın çevirisi ve terim/ad paylaşan onaylı çeviriler modele gider"><input type="checkbox" id="d-ctx"> Geniş bağlam (deneme)</label>
     </div>
     <div class="drawer hidden" id="drawer-brief">
       <label>Özet</label><textarea id="d-syn" style="min-height:80px;"></textarea>
@@ -2363,8 +2362,6 @@ function enterWorkspace(){
     });
     $('d-typo').checked=P.typography!==false;
     $('d-typo').onchange=()=>{P.typography=$('d-typo').checked;queueSave();};
-    $('d-ctx').checked=P.context==='yeni';
-    $('d-ctx').onchange=()=>{P.context=$('d-ctx').checked?'yeni':'eski';queueSave();};
   }catch(e){}
   try{ renderSugBar(); }catch(e){}
   // Wire glossary drawer buttons safely
@@ -3161,18 +3158,12 @@ function neighborIndex(i,dir){
 }
 function neighborText(i,dir){ const j=neighborIndex(i,dir); return j<0?'':P.segments[j]; }
 function memoryPairs(i){
-  // Every approved pair but this paragraph's own, [index, source, translation]: the server picks the few that share
-  // terms and names with it (pick_memory), whole, within a budget.
+  // the nearest approved pairs before this paragraph (the server cuts them short): a consistency nudge, not a memory
   const pairs=[];
-  for(let j=0;j<P.segments.length;j++){
-    if(j!==i&&P.approved[j]&&P.finals[j]&&!['image','footnote'].includes(typeOf(j).type)) pairs.push([j,P.segments[j],P.finals[j]]);
+  for(let j=i-1;j>=0&&pairs.length<4;j--){
+    if(P.approved[j]&&P.finals[j]&&!['image','footnote'].includes(typeOf(j).type)) pairs.push([P.segments[j],P.finals[j]]);
   }
-  return pairs;
-}
-// the translation of the paragraph before, approved or a draft: the model goes on from it
-function beforeTranslation(i){
-  const j=neighborIndex(i,-1);
-  return j>=0&&P.finals[j]?P.finals[j]:'';
+  return pairs.reverse();
 }
 
 window.writeSeg=(i)=>{
@@ -3205,8 +3196,7 @@ window.runSeg=async(i)=>{
     source_lang:P.source_lang,target_lang:P.target_lang,
     synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_sample:P.style,
     text:P.segments[i],before:neighborText(i,-1),
-    after:neighborText(i,1),before_tr:beforeTranslation(i),memory:memoryPairs(i),typography:P.typography!==false,
-    index:i,context:P.context==='yeni'?'yeni':'eski'};
+    after:neighborText(i,1),memory:memoryPairs(i),typography:P.typography!==false};
   try{
     const res=await fetch('/translate_simple',{method:'POST',
       headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});
