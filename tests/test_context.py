@@ -92,30 +92,36 @@ for c in _json.load(open(os.path.join(HERE, "leak_fixture.json"), encoding="utf-
           bool(segtypes.meta_leak(c["source"], c["translation"])) == c["leak"])
 
 # the batch translation's estimate: translation calls since the cost fix, by model; setup and glossary calls and
-# older (under-counted) calls left out; no data -> a typical paragraph priced from the catalog
+# only marked translation calls: unmarked ones (setup, glossary, a server from before the fix) are left out; cost
+# from the input fix on, duration from 6df81e9 on (median); fewer than 10 -> a typical paragraph, 10 s a call
 import json as _j
 import spending
-with open(spending.LOG_FILE, "w", encoding="utf-8") as f:
-    rows = [("2026-12-01T10:00:00", "p1", "low", None, 0.001, None),          # before the fix: under-counted
-            ("2026-12-05T10:00:00", "p1", "low", None, 0.006, None),          # after, before the kind mark
-            ("2026-12-05T10:01:00", "", "off", None, 0.050, None),            # setup call
-            ("2026-12-05T10:02:00", "p1", "off", None, 0.040, None),          # glossary call
-            ("2026-12-05T10:03:00", "compare_context", "low", None, 0.009, None),
-            ("2026-12-06T10:00:00", "p1", "low", "translate", 0.008, 9000)]
-    for ts, pid, eff, kind, cost, ms in rows:
-        e = {"ts": ts, "project_id": pid, "provider": "anthropic", "model": "claude-opus-5-5", "effort": eff,
-             "tokens": {}, "cost": cost}
-        if kind: e["kind"] = kind
-        if ms: e["ms"] = ms
-        f.write(_j.dumps(e) + "\n")
+def write_log(rows):
+    with open(spending.LOG_FILE, "w", encoding="utf-8") as f:
+        for ts, kind, cost, ms in rows:
+            e = {"ts": ts, "project_id": "p1", "provider": "anthropic", "model": "claude-opus-5-5", "effort": "low",
+                 "tokens": {}, "cost": cost}
+            if kind: e["kind"] = kind
+            if ms: e["ms"] = ms
+            f.write(_j.dumps(e) + "\n")
+rows = [("2026-12-07T11:00:00", None, 0.005, None),                  # an old server after the fix: input left out
+        ("2026-12-01T10:00:00", "translate", 0.001, 3000)]           # before the fix (not possible, but guarded)
+rows += [("2026-12-05T10:%02d:00" % k, "translate", 0.010, 4000) for k in range(4)]     # timed three at a time
+rows += [("2026-12-08T10:%02d:00" % k, "translate", 0.010, 9000 + 1000 * k) for k in range(9)]
+write_log(rows)
 avg = spending.translation_average("anthropic", "claude-opus-5-5")
-check("estimate: only translation calls since the fix", avg["n"] == 2 and abs(avg["cost"] - 0.007) < 1e-12 and avg["ms"] == 9000, avg)
+check("estimate: 13 costs counted, 9 timed calls are too few", avg["n"] == 13 and abs(avg["cost"] - 0.010) < 1e-12
+      and avg["ms_n"] == 9 and avg["ms"] is None, avg)
+write_log(rows + [("2026-12-08T11:00:00", "translate", 0.023, 60000)])
+avg = spending.translation_average("anthropic", "claude-opus-5-5")
+check("estimate: median of the calls since 6df81e9, a slow outlier does not pull it", avg["ms"] == 13500, avg)
 client = server.app.test_client()
 est = client.get("/spending/estimate?model=anthropic::claude-opus-5-5").get_json()
-check("estimate endpoint: from the log", est["from_log"] and abs(est["cost"] - 0.007) < 1e-12 and est["ms"] == 9000, est)
-est = client.get("/spending/estimate?model=anthropic::claude-sonnet-5-5").get_json()
-check("estimate endpoint: no data, a typical paragraph priced, a default duration",
-      not est["from_log"] and est["cost"] > 0 and est["ms"] == server.TYPICAL_MS, est)
+check("estimate endpoint: from the log", est["from_log"] and abs(est["cost"] - 0.153 / 14) < 1e-12 and est["ms"] == 13500, est)
+write_log(rows[:5])
+est = client.get("/spending/estimate?model=anthropic::claude-opus-5-5").get_json()
+check("estimate endpoint: too few calls, about $0.010 a paragraph and 10 s a call with Opus 5.5",
+      not est["from_log"] and abs(est["cost"] - 0.010) < 0.0005 and est["ms"] == 10000, est)
 spending.log_call("p1", "t", "anthropic", "claude-opus-5-5", "low", {}, 0.01, kind="translate", ms=1234.5)
 last = _j.loads(open(spending.LOG_FILE).read().strip().split("\n")[-1])
 check("log: a translation call is marked and timed", last["kind"] == "translate" and last["ms"] == 1234)

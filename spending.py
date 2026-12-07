@@ -88,22 +88,28 @@ def summary():
 
 # Anthropic calls logged before this moment left the uncached input out of their cost (fixed in 69fc175)
 COST_FIXED_AT = "2026-12-04T13:14"
+# batch translation sends its first call alone since 6df81e9: call times before it were measured three at a time
+TIMED_FROM = "2026-12-07T14:09"
+# fewer logged calls than this and the estimate falls back to a typical paragraph
+ESTIMATE_MIN = 10
 
 
 def translation_average(provider, model):
-    """What one paragraph's translation has cost and taken with this model: the mean cost of the translation calls
-    logged since COST_FIXED_AT (marked kind "translate"; before the mark existed, a call of a project with an effort
-    set, which setup and glossary calls never have), and the mean duration of those that carry one.
-    Returns {"n", "cost", "ms_n", "ms"}; cost/ms None without data."""
+    """What one paragraph's translation costs and takes with this model, for the batch estimate: the mean cost and
+    the median duration of the translation calls (marked kind "translate"). Only code that marks the kind also
+    counts the uncached input, so unmarked calls are left out even after COST_FIXED_AT (a server started before
+    the fix keeps logging them under-counted). Returns {"n", "cost", "ms_n", "ms"}; cost/ms None below ESTIMATE_MIN."""
     costs, times = [], []
     for r in _read_all():
-        if r.get("provider") != provider or r.get("model") != model or (r.get("ts") or "") < COST_FIXED_AT:
+        if r.get("provider") != provider or r.get("model") != model or r.get("kind") != "translate":
             continue
-        kind = r.get("kind")
-        if kind == "translate" or (kind is None and r.get("project_id") not in ("", None, "compare_context")
-                                   and r.get("effort", "off") != "off"):
+        ts = r.get("ts") or ""
+        if ts >= COST_FIXED_AT:
             costs.append(r.get("cost", 0) or 0)
-            if r.get("ms"):
-                times.append(r["ms"])
-    return {"n": len(costs), "cost": sum(costs) / len(costs) if costs else None,
-            "ms_n": len(times), "ms": sum(times) / len(times) if times else None}
+        if ts >= TIMED_FROM and r.get("ms"):
+            times.append(r["ms"])
+    times.sort()
+    k = len(times)
+    median = (times[k // 2] if k % 2 else (times[k // 2 - 1] + times[k // 2]) / 2) if k else None
+    return {"n": len(costs), "cost": sum(costs) / len(costs) if len(costs) >= ESTIMATE_MIN else None,
+            "ms_n": k, "ms": median if k >= ESTIMATE_MIN else None}

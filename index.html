@@ -375,6 +375,9 @@
   .seg-btn.approve.on,.seg-btn.approve.on:hover{background:var(--thread);
     border-color:var(--thread);color:var(--paper);}
   .seg-btn:disabled{opacity:.4;cursor:wait;}
+  /* an example: the feather filled, quietly */
+  .seg-btn.style-btn.active{border-color:var(--ink);color:var(--ink);}
+  .seg-btn.style-btn.active svg path:first-child{fill:currentColor;fill-opacity:.35;}
   .seg-cost{font-family:'Spline Sans Mono',monospace;font-size:11px;color:var(--ink-soft);}
   /* column 1 only, not the full row - centers under the source paragraph
      it merges, not under the src/tgt pair as a whole */
@@ -1930,7 +1933,7 @@ function leakWarn(i){
   const l=metaLeak(P.segments[i],P.finals[i],P.target_lang);
   return l?'Modelin notu çeviriye karışmış olabilir: «'+(l.length>60?l.slice(0,60)+'…':l)+'»':'';
 }
-function updateSegWarn(i){ const el=$('warn-'+i); if(el) el.textContent=batchWarn(i)||refMismatch(i)||tableMismatch(i)||leakWarn(i)||glossMissing(i); }
+function updateSegWarn(i){ const el=$('warn-'+i); if(el) el.textContent=STYLE_NOTE[i]||batchWarn(i)||refMismatch(i)||tableMismatch(i)||leakWarn(i)||glossMissing(i); }
 
 // ================================================================
 // TABLES: a markdown table segment is drawn as a real table; its translation is edited cell by cell and saved as
@@ -2705,11 +2708,11 @@ function segActionsHTML(i,costTag){
   return `<div class="seg-actions">
       <button class="seg-btn icon approve${P.approved[i]?' on':''}" onclick="approveSeg(${i})" title="${P.approved[i]?'Onaylandı':'Bu paragrafı onayla'}">${ICON.check}</button>
       ${glossFlagBtn(i)}${srcBtn(i)}
-      <button class="seg-btn icon seg-toggle${open?' active':''}" id="toggle-${i}" onclick="toggleSegExtra(${i})" title="Model, efor ve maliyet">${ICON.more}</button>
+      <button class="seg-btn icon seg-toggle${open?' active':''}" id="toggle-${i}" onclick="toggleSegExtra(${i})" title="Model, efor ve maliyet">${ICON.more}</button>${styleBtn(i)}
       <div class="seg-extra${open}" id="extra-${i}">
         ${modelSelector(i)}${effortSelector(i)}
         <button class="seg-btn icon" onclick="runSeg(${i})" title="Yeniden çevir (makine)">${ICON.rerun}</button>
-        ${roleBtn(i)}${styleBtn(i)}${costTag}
+        ${roleBtn(i)}${costTag}
       </div>
     </div>`;
 }
@@ -2967,17 +2970,27 @@ function roleBtn(i){
 // the book goes whole, source and translation, and takes the place of the nearest approved pairs
 const STYLE_MAX=4;
 function styleIndex(i){ return (P.styleExamples||[]).findIndex(e=>e.src&&e.src===P.segments[i]); }
+const STYLE_FULL='En çok 4 örnek; özet çekmecesinden birini çıkar.';
+let STYLE_NOTE={};          // paragraph -> the "full" note, shown on its warning line for a few seconds
 function styleBtn(i){
-  if(!P.approved[i]||!P.finals[i]||['heading','image','footnote','table'].includes(typeOf(i).type)) return '';
-  const on=styleIndex(i)>=0, full=!on&&P.styleExamples.length>=STYLE_MAX;
-  const t=on?'Üslup örneği · çıkar':full?'En çok 4 üslup örneği; birini proje ayarlarından çıkar':'Üslup örneği olarak işaretle';
-  return `<button class="seg-btn icon style-btn${on?' active':''}" onclick="toggleStyleExample(${i})" title="${t}"${full?' disabled':''}>${ICON.feather}</button>`;
+  if(!P.finals[i]||['heading','image','footnote','table'].includes(typeOf(i).type)) return '';
+  const on=styleIndex(i)>=0;
+  return `<button class="seg-btn icon style-btn${on?' active':''}" onclick="toggleStyleExample(${i})" aria-label="Üslup örneği yap" aria-pressed="${on}" title="${on?'Üslup örneği · çıkar':'Üslup örneği yap'}">${ICON.feather}</button>`;
 }
+// a draft becomes an example as it is: the click approves it too
 window.toggleStyleExample=(i)=>{
   const k=styleIndex(i);
   if(k>=0) P.styleExamples.splice(k,1);
-  else if(P.styleExamples.length<STYLE_MAX) P.styleExamples.push({src:P.segments[i],tgt:P.finals[i]});
-  SEG_EXTRA_OPEN[i]=true; renderWindow(); renderStyleList(); queueSave();
+  else if(P.styleExamples.length>=STYLE_MAX){
+    STYLE_NOTE[i]=STYLE_FULL; updateSegWarn(i);
+    setTimeout(()=>{ delete STYLE_NOTE[i]; updateSegWarn(i); },5000);
+    return;
+  }else{
+    if(!P.approved[i]) approveSeg(i);
+    else{ const ed=$('edit-'+i); if(ed) P.finals[i]=ed.value; }
+    P.styleExamples.push({src:P.segments[i],tgt:P.finals[i]});
+  }
+  renderWindow(); renderStyleList(); queueSave();
 };
 function renderStyleList(){
   const box=$('d-styles'); if(!box) return;
@@ -3346,7 +3359,15 @@ function batchIndex(job){
   let best=-1; P.segments.forEach((s,k)=>{ if(s===job.src&&(best<0||Math.abs(k-job.i)<Math.abs(best-job.i))) best=k; });
   return best;
 }
-function fmtDuration(ms){ const s=Math.round(ms/1000); return s<60?`~${Math.max(1,s)} sn`:`~${Math.round(s/60)} dk`; }
+// a batch of n: the first call alone (it warms the cache), then the rest in waves of BATCH_PARALLEL; callMs a call's median
+function batchMs(n,callMs){ return n>0?callMs*(1+Math.ceil((n-1)/BATCH_PARALLEL)):0; }
+// rough on purpose: the figure is a median, not a promise
+function fmtDuration(ms){
+  const m=Math.round(ms/60000);
+  if(ms<60000) return '1 dakikadan az';
+  if(m<60) return `~${m} dk`;
+  return `~${Math.floor(m/60)} sa${m%60?` ${m%60} dk`:''}`;
+}
 window.openBatchMenu=(e)=>{
   e.stopPropagation(); const m=$('tr-menu'); m.classList.toggle('hidden');
 };
@@ -3356,10 +3377,10 @@ window.askBatch=async(scope)=>{
   const list=batchTargets(scope), bar=$('tr-confirm');
   const where={page:'Bu sayfada',section:'Bu bölümde',rest:'Kitapta'}[scope];
   if(!list.length){ bar.innerHTML=`<span>${where} çevrilmemiş paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`; bar.classList.remove('hidden'); return; }
-  let est={cost:null,ms:12000};
+  let est={cost:null,ms:10000};
   try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(P.model))).json(); }catch(e){}
   const cost=est.cost!=null?` · tahmini $${(est.cost*list.length).toFixed(2)}`:'';
-  bar.innerHTML=`<span>${list.length} paragraf${cost} · ${fmtDuration(est.ms*list.length/BATCH_PARALLEL)}</span>`+
+  bar.innerHTML=`<span>${list.length} paragraf${cost} · ${fmtDuration(batchMs(list.length,est.ms))}</span>`+
     `<button class="tr-go" onclick="startBatch('${scope}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`;
   bar.classList.remove('hidden');
 };

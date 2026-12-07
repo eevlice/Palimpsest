@@ -401,17 +401,20 @@ def spending_summary():
 
 # when the log has no translation call of a model yet: a typical paragraph (the cached context read, a few hundred
 # tokens of the paragraph and its neighbours, the translation with some thinking) priced from the catalog
-TYPICAL_TOKENS = {"input": 500, "output": 350, "cache_read": 1500, "cache_write": 0}
-TYPICAL_MS = 12000
+# a typical paragraph when the log has too few calls: about $0.010 with Opus 5.5, the same tokens priced for others
+TYPICAL_TOKENS = {"input": 600, "output": 370, "cache_read": 1300, "cache_write": 0}
+TYPICAL_MS = 10000
 
 
 @app.route("/spending/estimate")
 def spending_estimate():
-    """One paragraph's expected cost and duration with a model, for the batch translation's confirmation line."""
+    """One paragraph's expected cost and one call's median duration with a model, for the batch translation's
+    confirmation line."""
     provider, model = parse_model_key(request.args.get("model"))
     avg = spending.translation_average(provider, model)
-    cost = avg["cost"] if avg["n"] else providers.compute_cost(provider, model, TYPICAL_TOKENS)
-    return jsonify({"cost": cost, "ms": avg["ms"] or TYPICAL_MS, "n": avg["n"], "from_log": bool(avg["n"])})
+    cost = avg["cost"] if avg["cost"] is not None else providers.compute_cost(provider, model, TYPICAL_TOKENS)
+    return jsonify({"cost": cost, "ms": avg["ms"] or TYPICAL_MS, "n": avg["n"], "ms_n": avg["ms_n"],
+                    "from_log": avg["cost"] is not None})
 
 
 @app.route("/prefs")

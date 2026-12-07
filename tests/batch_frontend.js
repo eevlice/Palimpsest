@@ -54,11 +54,11 @@ async function fetchTranslation(i,model,effort){
 function showTranslation(){} function updateProgress(){} function renderRail(){} function queueSave(){}
 function updateSegWarn(i){ LOG.warned.push(i); } function closeBatchBar(){} function railGoto(){}
 const $=id=>({classList:{toggle(){},add(){},remove(){}},innerHTML:'',set disabled(v){}});
-${['needsTranslation', 'batchTargets', 'batchEffort', 'batchIndex', 'fmtDuration', 'applyTranslation', 'batchOne', 'batchLabel', 'updateBatchUI'].map(fn).join('\n')}
+${['needsTranslation', 'batchTargets', 'batchEffort', 'batchIndex', 'batchMs', 'fmtDuration', 'applyTranslation', 'batchOne', 'batchLabel', 'updateBatchUI'].map(fn).join('\n')}
 ${block('window.startBatch=')}
 ${block('window.stopBatch=')}
 return {LOG, setP:p=>{P=p}, getP:()=>P, setWin:v=>{winStart=v}, batch:()=>BATCH, err:()=>BATCH_ERR,
-  batchTargets, batchEffort, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch};`;
+  batchTargets, batchEffort, batchMs, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch};`;
 const api = new Function(code)();
 
 function project(n) {
@@ -81,7 +81,11 @@ function project(n) {
   check('rest: every untranslated paragraph of the book', api.batchTargets('rest').length === 27);
   check('effort: the paragraph\'s own, else the lowest the model allows', api.batchEffort(1, 'x') === 'low'
         && (P.segEffort[1] = 'high', api.batchEffort(1, 'x') === 'high'));
-  check('duration: seconds, then minutes', api.fmtDuration(9000) === '~9 sn' && api.fmtDuration(250000) === '~4 dk');
+  check('duration: 10 paragraphs, 3 at once, 10 s a call -> the first alone + 3 waves = 40 s',
+        api.batchMs(10, 10000) === 40000 && api.batchMs(1, 10000) === 10000 && api.batchMs(0, 10000) === 0);
+  check('duration: rough', api.fmtDuration(40000) === '1 dakikadan az' && api.fmtDuration(250000) === '~4 dk'
+        && api.fmtDuration(80 * 60000) === '~1 sa 20 dk' && api.fmtDuration(120 * 60000) === '~2 sa',
+        [api.fmtDuration(40000), api.fmtDuration(250000), api.fmtDuration(80 * 60000), api.fmtDuration(120 * 60000)]);
 
   // a run: parallel limit, order, retry, mark
   P = project(12); api.setP(P); api.setWin(0);
