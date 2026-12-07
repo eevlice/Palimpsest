@@ -1,6 +1,6 @@
 // Run: node tests/batch_frontend.js
 // Batch translation, with the real functions pulled out of index.html (no copies) and the translation call faked:
-// which paragraphs a scope takes, at most BATCH_PARALLEL calls at once started in book order, one retry then a mark,
+// which paragraphs a scope takes, the first call alone, then at most BATCH_PARALLEL at once, started in book order, one retry then a mark,
 // stopping, and a paragraph moved or written meanwhile. Synthetic text only.
 const fs = require('fs'), path = require('path');
 const src = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
@@ -37,14 +37,14 @@ let P=null, winStart=0, GLOSS_FILTER=null; const WIN=10; const window={};
 ${line('const BATCH_PARALLEL=')}
 ${line('let BATCH=')}
 ${line('const BATCH_ERR=')}
-const LOG={calls:[], active:0, maxActive:0, fail:{}, delay:5, warned:[]};
+const LOG={calls:[], starts:[], active:0, maxActive:0, fail:{}, delay:5, warned:[]};
 function typeOf(i){ return /^!\\[/.test(P.segments[i])?{type:'image'}:/^# /.test(P.segments[i])?{type:'heading',level:1}:{type:'para'}; }
 function computeSections(segs){ const starts=segs.map((s,i)=>/^# /.test(s)?i:-1).filter(i=>i>=0), n=segs.length;
   const secs=starts.map((st,k)=>({start:st,end:k+1<starts.length?starts[k+1]:n})); const secOf=new Int32Array(n);
   secs.forEach((s,k)=>{ for(let i=s.start;i<s.end;i++) secOf[i]=k; }); return {secs,secOf}; }
 function findModelInfo(m){ return {effort:true,effort_min:'low'}; }
 async function fetchTranslation(i,model,effort){
-  const t=P.segments[i]; LOG.calls.push(t); LOG.active++; LOG.maxActive=Math.max(LOG.maxActive,LOG.active);
+  const t=P.segments[i]; LOG.calls.push(t); LOG.active++; LOG.starts.push(LOG.active); LOG.maxActive=Math.max(LOG.maxActive,LOG.active);
   await new Promise(r=>setTimeout(r,LOG.delay));
   LOG.active--;
   if(LOG.hook) LOG.hook(t);
@@ -90,6 +90,8 @@ function project(n) {
   await api.startBatch('page');
   const b = api.batch();
   check('run: never more than BATCH_PARALLEL calls at once', api.LOG.maxActive === 3, api.LOG.maxActive);
+  check('run: the first call runs alone (it writes the cache the others read), then BATCH_PARALLEL at once',
+        api.LOG.starts.slice(0, 4).join() === '1,1,2,3', api.LOG.starts);
   check('run: started in book order', api.LOG.calls.slice(0, 3).join('|') === '# Chapter 1|Paragraph number 1.|Paragraph number 2.', api.LOG.calls);
   check('run: a failure is tried once more and lands', P.finals[4] === 'TR Paragraph number 4.');
   check('run: a second failure is marked and skipped', P.finals[7] === null && api.err()[7] === 'overloaded' && b.failed.join() === '7', b.failed);
@@ -100,10 +102,10 @@ function project(n) {
   // stop: the calls under way finish, no new one starts
   P = project(30); api.setP(P); api.setWin(0); api.LOG.calls.length = 0; api.LOG.delay = 20;
   const run = api.startBatch('rest');
-  await new Promise(r => setTimeout(r, 5));
+  await new Promise(r => setTimeout(r, 30));                                // the first call is done, 3 are under way
   api.stopBatch();
   await run;
-  check('stop: the 3 calls under way finish, no new one starts', api.LOG.calls.length === 3 && P.finals.filter(Boolean).length === 3, api.LOG.calls.length);
+  check('stop: the calls under way finish, no new one starts', api.LOG.calls.length === 4 && P.finals.filter(Boolean).length === 4, api.LOG.calls.length);
 
   // a paragraph merged away or written by hand while its call runs: the answer does not land on the wrong one
   P = project(4); api.setP(P); api.setWin(0); api.LOG.delay = 5;

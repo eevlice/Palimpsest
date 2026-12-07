@@ -3373,6 +3373,9 @@ window.startBatch=async(scope)=>{
   updateBatchUI();
   let next=0;
   const worker=async()=>{ while(!BATCH.stop&&next<jobs.length) await batchOne(jobs[next++],model); };
+  // the first call alone: on a cold cache it writes the standing block once, and the parallel calls after it read
+  // that block (3 calls started together each paid the write, ~$0.01 apiece with Opus)
+  if(jobs.length) await batchOne(jobs[next++],model);
   await Promise.all(Array.from({length:BATCH_PARALLEL},worker));
   BATCH.running=false; BATCH.stop=false;
   updateBatchUI();
