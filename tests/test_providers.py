@@ -42,7 +42,8 @@ check("haiku 5.5 threshold counts cache tokens", approx(cost("anthropic", "claud
 check("haiku 5.5 high tier cache write", approx(cost("anthropic", "claude-haiku-5-5", 1000, 0, cw=120_000), 1000 * 0.50 / 1e6 + 120_000 * 1.00 / 1e6))
 
 # OpenAI long context
-for mid, base, long_ in (("gpt-6-astra", (10, 50), (20, 75)), ("gpt-6.1-sol", (2, 10), (4, 15)), ("gpt-6-luna", (0.10, 0.50), (0.20, 0.75))):
+for mid, base, long_ in (("gpt-6.3-astra", (8, 40), (16, 60)), ("gpt-6.2-sol", (2, 10), (4, 15)), ("gpt-6.1-terra", (1, 5), (2, 7.5)),
+                         ("gpt-6-astra", (10, 50), (20, 75)), ("gpt-6.1-sol", (2, 10), (4, 15)), ("gpt-6-luna", (0.10, 0.50), (0.20, 0.75))):
     t = P.OPENAI_LONG_CONTEXT_OVER
     check(f"{mid} short context", approx(cost("openai", mid, t, 1000), (t * base[0] + 1000 * base[1]) / 1e6))
     check(f"{mid} long context", approx(cost("openai", mid, t + 1, 1000), ((t + 1) * long_[0] + 1000 * long_[1]) / 1e6))
@@ -55,17 +56,23 @@ check("argon from 1 Dec 2026", approx(a(D(2026, 12, 1)), (30_000 * 4 + 2_000 * 2
 f = lambda d: cost("google", "gemini-3.8-flash", 30_000, 2_000, cr=10_000, when=d)
 check("3.8 flash before 1 Jan 2027", approx(f(D(2026, 12, 31)), (30_000 * 0.75 + 2_000 * 3.75 + 10_000 * 0.075) / 1e6))
 check("3.8 flash from 1 Jan 2027", approx(f(D(2027, 1, 1)), (30_000 * 1.5 + 2_000 * 7.5 + 10_000 * 0.15) / 1e6))
+check("gemini 4 carbon price", approx(cost("google", "gemini-4-carbon", 30_000, 2_000, cr=10_000), (30_000 * 4 + 2_000 * 20 + 10_000 * 0.20) / 1e6))
+check("gpt-6.3-astra cached read", approx(cost("openai", "gpt-6.3-astra", 1000, 0, cr=10_000), (1000 * 8 + 10_000 * 0.40) / 1e6))
 check("flash-lite has no dated change", approx(cost("google", "gemini-3.5-flash-lite", 1000, 1000, when=D(2030, 1, 1)), (1000 * 0.30 + 1000 * 2.50) / 1e6))
 check("today's price is used when no date is given", approx(cost("google", "gemini-4-argon", 1000, 1000), cost("google", "gemini-4-argon", 1000, 1000, when=datetime.date.today())))
 
 # catalog flags
 cat = {m["id"]: m for p in P.list_catalog() for m in p["models"]}
 check("every old model is still in the catalog and marked legacy",
-      all(cat[m]["legacy"] for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
+      all(cat[m]["legacy"] for m in ("claude-fable-5-1", "claude-opus-5-5", "gpt-6-astra", "gpt-6.1-sol", "gemini-4-argon", "claude-sonnet-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
                                      "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.4-mini", "gemini-3.1-pro", "gemini-3.5-flash", "gemini-3-flash-lite")))
-check("new models are not legacy", not any(cat[m]["legacy"] for m in ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5",
-                                                                     "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite")))
-check("models that cannot run without thinking have effort_min low", [m for m in cat if cat[m]["effort_min"] == "low"] == ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5"])
+check("new models are not legacy", not any(cat[m]["legacy"] for m in ("claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5",
+                                                                     "gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gemini-4-carbon",
+                                                                     "gpt-6-luna", "gemini-3.8-flash", "gemini-3.5-flash-lite")))
+check("the first current Google model is Gemini 4 Carbon (the Google default)",
+      [m for m, v in P.PROVIDERS["google"]["models"].items() if not v.get("legacy")][0] == "gemini-4-carbon")
+check("gpt-5.4 mini's label says when it shuts down", "11 Ocak 2027" in cat["gpt-5.4-mini"]["label"])
+check("models that cannot run without thinking have effort_min low", [m for m in cat if cat[m]["effort_min"] == "low"] == ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5"])
 check("every new Claude model is adaptive", all(P.PROVIDERS["anthropic"]["models"][m].get("thinking_style") == "adaptive"
                                                for m in ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6",
                                                          "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")))

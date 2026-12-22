@@ -57,13 +57,13 @@ PROVIDERS = {
             #
             # Prices as on platform.claude.com/docs/en/about-claude/pricing, checked 2026-12-22.
             "claude-fable-5-2": {"label": "Fable 5.2", "in": 8.0, "out": 40.0, "cache_write": 16.0, "cache_read": 0.20, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
-            "claude-fable-5-1": {"label": "Fable 5.1", "in": 10.0, "out": 50.0, "cache_write": 20.0, "cache_read": 0.25, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-opus-5-6": {"label": "Opus 5.6", "in": 4.0, "out": 20.0, "cache_write": 8.0, "cache_read": 0.20, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-sonnet-5-6": {"label": "Sonnet 5.6", "in": 2.0, "out": 10.0, "cache_write": 4.0, "cache_read": 0.10, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-haiku-5-5": {"label": "Haiku 5.5", "in": 0.10, "out": 0.50, "cache_write": 0.20, "cache_read": 0.01, "effort": True, "thinking_style": "adaptive",
                                  "long_context": {"over": 100_000, "in": 0.50, "out": 2.50, "cache_write": 1.00, "cache_read": 0.05}},
             # --- legacy ---
             # Opus 5.5 stays the app's default model (server.DEFAULT_MODEL); the pickers keep showing the default.
+            "claude-fable-5-1": {"label": "Fable 5.1", "legacy": True, "in": 10.0, "out": 50.0, "cache_write": 20.0, "cache_read": 0.25, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-opus-5-5": {"label": "Opus 5.5", "legacy": True, "in": 4.0, "out": 20.0, "cache_write": 8.0, "cache_read": 0.20, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-sonnet-5-5": {"label": "Sonnet 5.5", "legacy": True, "in": 2.0, "out": 10.0, "cache_write": 4.0, "cache_read": 0.10, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-opus-5": {"label": "Opus 5", "legacy": True, "in": 5.0, "out": 25.0, "cache_write": 10.0, "cache_read": 0.50, "effort": True, "thinking_style": "adaptive"},
@@ -77,29 +77,41 @@ PROVIDERS = {
         "label": "ChatGPT",
         "effort_kind": "reasoning_effort",
         "models": {
-            "gpt-6-astra": {"label": "GPT-6 Astra", "in": 10.0, "out": 50.0, "cache_read": 1.00, "effort": True,
-                            "long_context": {"in": 20.0, "out": 75.0, "cache_read": 2.00}},
-            "gpt-6.1-sol": {"label": "GPT-6.1 Sol", "in": 2.0, "out": 10.0, "cache_read": 0.10, "effort": True,
+            # Prices as on developers.openai.com/api/docs/pricing (Standard, short / long context), checked 2026-12-22.
+            "gpt-6.3-astra": {"label": "GPT-6.3 Astra", "in": 8.0, "out": 40.0, "cache_read": 0.40, "effort": True,
+                              "long_context": {"in": 16.0, "out": 60.0, "cache_read": 0.80}},
+            "gpt-6.2-sol": {"label": "GPT-6.2 Sol", "in": 2.0, "out": 10.0, "cache_read": 0.10, "effort": True,
                             "long_context": {"in": 4.0, "out": 15.0, "cache_read": 0.20}},
+            "gpt-6.1-terra": {"label": "GPT-6.1 Terra", "in": 1.0, "out": 5.0, "cache_read": 0.05, "effort": True,
+                              "long_context": {"in": 2.0, "out": 7.5, "cache_read": 0.10}},
             "gpt-6-luna": {"label": "GPT-6 Luna", "in": 0.10, "out": 0.50, "cache_read": 0.01, "effort": True,
                            "long_context": {"in": 0.20, "out": 0.75, "cache_read": 0.02}},
             # --- legacy ---
+            "gpt-6-astra": {"label": "GPT-6 Astra", "legacy": True, "in": 10.0, "out": 50.0, "cache_read": 1.00, "effort": True,
+                            "long_context": {"in": 20.0, "out": 75.0, "cache_read": 2.00}},
+            "gpt-6.1-sol": {"label": "GPT-6.1 Sol", "legacy": True, "in": 2.0, "out": 10.0, "cache_read": 0.10, "effort": True,
+                            "long_context": {"in": 4.0, "out": 15.0, "cache_read": 0.20}},
             "gpt-5.6-sol": {"label": "GPT-5.6 Sol", "legacy": True, "in": 5.0, "out": 30.0, "cache_read": 0.50, "effort": True},
             "gpt-5.6-terra": {"label": "GPT-5.6 Terra", "legacy": True, "in": 2.5, "out": 15.0, "cache_read": 0.25, "effort": True},
             "gpt-5.6-luna": {"label": "GPT-5.6 Luna", "legacy": True, "in": 1.0, "out": 6.0, "cache_read": 0.10, "effort": True},
-            "gpt-5.4-mini": {"label": "GPT-5.4 mini", "legacy": True, "in": 0.75, "out": 4.5, "cache_read": 0.075, "effort": False},
+            # shutdown date from developers.openai.com/api/docs/deprecations
+            "gpt-5.4-mini": {"label": "GPT-5.4 mini · 11 Ocak 2027'de kapanıyor", "legacy": True, "in": 0.75, "out": 4.5, "cache_read": 0.075, "effort": False},
         },
     },
     "google": {
         "label": "Gemini",
         "effort_kind": "thinking_budget",
         "models": {
-            "gemini-4-argon": {"label": "Gemini 4 Argon", "in": 2.0, "out": 10.0, "cache_read": 0.10, "effort": True,
-                               "dated": [("2026-12-01", {"in": 4.0, "out": 20.0, "cache_read": 0.20})]},
+            # The first current model is the Google default (index.html defaultModel). Price as on
+            # aistudio.google.com/docs/pricing (paid tier, Standard), checked 2026-12-22.
+            "gemini-4-carbon": {"label": "Gemini 4 Carbon", "in": 4.0, "out": 20.0, "cache_read": 0.20, "effort": True},
             "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "in": 0.75, "out": 3.75, "cache_read": 0.075, "effort": True,
                                  "dated": [("2027-01-01", {"in": 1.50, "out": 7.50, "cache_read": 0.15})]},
             "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "in": 0.30, "out": 2.50, "cache_read": 0.03, "effort": False},
             # --- legacy ---
+            # deprecated: since 2026-12-15 its requests are served by gemini-4-carbon
+            "gemini-4-argon": {"label": "Gemini 4 Argon", "legacy": True, "in": 2.0, "out": 10.0, "cache_read": 0.10, "effort": True,
+                               "dated": [("2026-12-01", {"in": 4.0, "out": 20.0, "cache_read": 0.20})]},
             "gemini-3.1-pro": {"label": "Gemini 3.1 Pro", "legacy": True, "in": 2.0, "out": 12.0, "cache_read": 0.40, "effort": True},
             "gemini-3.5-flash": {"label": "Gemini 3.5 Flash", "legacy": True, "in": 1.5, "out": 9.0, "cache_read": 0.30, "effort": True},
             "gemini-3-flash-lite": {"label": "Gemini 3 Flash-Lite", "legacy": True, "in": 0.10, "out": 0.40, "cache_read": 0.02, "effort": False},
