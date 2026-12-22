@@ -426,6 +426,8 @@ def spending_summary():
 # when the log has no translation call of a model yet: a typical paragraph (the cached context read, a few hundred
 # tokens of the paragraph and its neighbours, the translation with some thinking) priced from the catalog
 # a typical paragraph when the log has too few calls: about $0.010 with Opus 5.5, the same tokens priced for others
+# Counted with the tokenizer of Claude 4.7 and later (all of Opus/Sonnet 5.x, Fable 5.x: the same one, so Opus 5.6
+# and 5.5 count alike); older Claude tokenizers count the same text up to about 30% lower.
 TYPICAL_TOKENS = {"input": 600, "output": 370, "cache_read": 1300, "cache_write": 0}
 TYPICAL_MS = 10000
 
@@ -1152,8 +1154,13 @@ def translate_request(d, log=None):
     total = 0.0
     for attempt in (1, 2):
         t0 = time.monotonic()
-        result, cost, tokens = providers.call(provider, model, system_text, standing, per_call,
-                                              effort=d.get("effort", "off"))
+        try:
+            result, cost, tokens = providers.call(provider, model, system_text, standing, per_call,
+                                                  effort=d.get("effort", "off"))
+        except providers.NoText as e:          # no text twice: an error, but its calls are paid for
+            if log:
+                log(e.tokens, e.cost, (time.monotonic() - t0) * 1000)
+            raise
         total += cost
         if log:
             log(tokens, cost, (time.monotonic() - t0) * 1000)
@@ -1203,7 +1210,12 @@ def translate_group():
     try:
         system_text, standing, per_call = group_call(d, raws)
         t0 = time.monotonic()
-        result, cost, tokens = providers.call(provider, model, system_text, standing, per_call, effort=effort)
+        try:
+            result, cost, tokens = providers.call(provider, model, system_text, standing, per_call, effort=effort)
+        except providers.NoText as e:
+            spending.log_call(d.get("id", ""), d.get("name", ""), provider, model, effort, e.tokens, e.cost,
+                              kind="translate", ms=(time.monotonic() - t0) * 1000, paras=len(raws))
+            raise
         spending.log_call(d.get("id", ""), d.get("name", ""), provider, model, effort, tokens, cost,
                           kind="translate", ms=(time.monotonic() - t0) * 1000, paras=len(raws))
         results = group_answers(d, raws, result)
@@ -1286,7 +1298,7 @@ def night_collect(st):
         if not job:
             continue
         items = job["items"]
-        if text is not None:
+        if tokens is not None:     # a succeeded call, with or without text: paid for
             spending.log_call(st["project_id"], st["project_name"], provider, st["model"], job.get("effort", "off"),
                               tokens, cost, kind="translate", paras=len(items) if len(items) > 1 else None, batch=True)
             st["cost"] += cost

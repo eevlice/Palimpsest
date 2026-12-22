@@ -1128,7 +1128,7 @@ function savePref(key,value){
 function renderDefaultModelPref(el){
   const sel=document.createElement('select');
   sel.id='pref-default-model';
-  populateModelSelect(sel,[PREFS.default_model]);
+  populateModelSelect(sel,[PREFS.default_model,defaultModel()]);   // the default shows even when it is legacy
   sel.value=PREFS.default_model||defaultModel();
   sel.onchange=()=>savePref('default_model',sel.value);
   el.appendChild(sel);

@@ -1,4 +1,5 @@
 """Run: python3 -I tests/test_providers.py   (pure arithmetic on the catalog; no network)"""
+import json
 import datetime
 import os
 import sys
@@ -24,7 +25,8 @@ approx = lambda a, b: abs(a - b) < 6e-7      # compute_cost rounds to 6 decimals
 D = datetime.date
 
 # new catalog: [in, cache write, cache read, out]
-for mid, want in {"claude-fable-5-1": (10, 20, 0.25, 50), "claude-opus-5-5": (4, 8, 0.20, 20), "claude-sonnet-5-5": (2, 4, 0.10, 10)}.items():
+for mid, want in {"claude-fable-5-2": (8, 16, 0.20, 40), "claude-fable-5-1": (10, 20, 0.25, 50), "claude-opus-5-6": (4, 8, 0.20, 20),
+                  "claude-sonnet-5-6": (2, 4, 0.10, 10), "claude-opus-5-5": (4, 8, 0.20, 20), "claude-sonnet-5-5": (2, 4, 0.10, 10)}.items():
     p = P._price("anthropic", mid)
     check(f"{mid} prices", (p["in"], p["cache_write"], p["cache_read"], p["out"]) == want, p)
 # legacy Anthropic prices as published
@@ -59,16 +61,17 @@ check("today's price is used when no date is given", approx(cost("google", "gemi
 # catalog flags
 cat = {m["id"]: m for p in P.list_catalog() for m in p["models"]}
 check("every old model is still in the catalog and marked legacy",
-      all(cat[m]["legacy"] for m in ("claude-opus-5", "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
+      all(cat[m]["legacy"] for m in ("claude-opus-5-5", "claude-sonnet-5-5", "claude-opus-5", "claude-opus-4-8", "claude-sonnet-5", "claude-sonnet-4-6", "claude-haiku-4-5-20251001",
                                      "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.4-mini", "gemini-3.1-pro", "gemini-3.5-flash", "gemini-3-flash-lite")))
-check("new models are not legacy", not any(cat[m]["legacy"] for m in ("claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5",
+check("new models are not legacy", not any(cat[m]["legacy"] for m in ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5",
                                                                      "gpt-6-astra", "gpt-6.1-sol", "gpt-6-luna", "gemini-4-argon", "gemini-3.8-flash", "gemini-3.5-flash-lite")))
-check("models that cannot run without thinking have effort_min low", [m for m in cat if cat[m]["effort_min"] == "low"] == ["claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5"])
+check("models that cannot run without thinking have effort_min low", [m for m in cat if cat[m]["effort_min"] == "low"] == ["claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6", "claude-opus-5-5", "claude-sonnet-5-5"])
 check("every new Claude model is adaptive", all(P.PROVIDERS["anthropic"]["models"][m].get("thinking_style") == "adaptive"
-                                               for m in ("claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")))
+                                               for m in ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6",
+                                                         "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")))
 cur = [cat[m]["cost_level"] for m in cat if not cat[m]["legacy"]]
 check("cost levels span 1..5 over the current catalog", min(cur) == 1 and max(cur) == 5 and all(1 <= v <= 5 for v in (c["cost_level"] for c in cat.values())), cur)
-check("cost level is monotone in price", cat["claude-haiku-5-5"]["cost_level"] <= cat["claude-sonnet-5-5"]["cost_level"] <= cat["claude-opus-5-5"]["cost_level"] <= cat["claude-fable-5-1"]["cost_level"])
+check("cost level is monotone in price", cat["claude-haiku-5-5"]["cost_level"] <= cat["claude-sonnet-5-6"]["cost_level"] <= cat["claude-opus-5-6"]["cost_level"] <= cat["claude-fable-5-2"]["cost_level"])
 
 # request building for always-on thinking models (stub client, no network)
 class O:
@@ -83,7 +86,9 @@ class C:
                      usage=O(input_tokens=1, output_tokens=1, cache_read_input_tokens=0, cache_creation_input_tokens=0))
 P._call_anthropic(C, "claude-opus-5-5", "s", "", "u", "off", 4096)
 check("opus 5.5 effort off is sent as adaptive/low (thinking cannot be disabled)", seen["extra_body"] == {"thinking": {"type": "adaptive"}, "output_config": {"effort": "low"}}, seen["extra_body"])
-check("thinking headroom is added to max_tokens", seen["max_tokens"] == 4096 + P.EFFORT_BUDGETS["low"], seen["max_tokens"])
+check("thinking models get at least 16k max_tokens", seen["max_tokens"] == 16_000, seen["max_tokens"])
+P._call_anthropic(C, "claude-opus-5-5", "s", "", "u", "high", 8192)
+check("...and the thinking headroom on top of a large cap", seen["max_tokens"] == 8192 + P.EFFORT_BUDGETS["high"], seen["max_tokens"])
 P._call_anthropic(C, "claude-haiku-5-5", "s", "", "u", "off", 4096)
 check("haiku 5.5 can still run with thinking disabled", seen["extra_body"] == {"thinking": {"type": "disabled"}} and seen["max_tokens"] == 4096)
 P._call_anthropic(C, "claude-opus-5", "s", "", "u", "off", 4096)
@@ -100,6 +105,105 @@ check("anthropic usage: input_tokens is the uncached part as reported, not minus
       (tk["input"], tk["cache_read"], tk["cache_write"]) == (400, 1500, 0), tk)
 check("...so the uncached part is billed", abs(P.compute_cost("anthropic", "claude-opus-5-5", tk) - (400 * 4 + 1500 * 0.2 + 200 * 20) / 1e6) < 1e-9,
       P.compute_cost("anthropic", "claude-opus-5-5", tk))
+
+# --- the current models (Opus 5.6, Sonnet 5.6, Fable 5.2): request body ---
+import anthropic, httpx
+for mid in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2"):
+    for ef, want in (("off", "low"), ("low", "low"), ("medium", "medium"), ("high", "high")):
+        P._call_anthropic(C, mid, "s", "standing", "u", ef, 8192)
+        body = {k: v for k, v in seen.items() if k != "extra_body"}
+        flat = json.dumps(seen, default=str)
+        check(f"{mid} {ef}: adaptive thinking, effort {want} sent explicitly",
+              seen["extra_body"] == {"thinking": {"type": "adaptive"}, "output_config": {"effort": want}}, seen["extra_body"])
+        check(f"{mid} {ef}: no disabled, no budget_tokens, no sampling params, no betas",
+              not any(w in flat for w in ('"disabled"', "budget_tokens", "temperature", "top_p", "top_k", "betas", "extra_headers")), flat[:200])
+        check(f"{mid} {ef}: one user message, no prefill", [m["role"] for m in seen["messages"]] == ["user"])
+        check(f"{mid} {ef}: max_tokens at least 16k", seen["max_tokens"] >= 16_000, seen["max_tokens"])
+        check(f"{mid} {ef}: an explicit timeout (no SDK refusal of a large non-streaming max_tokens)", seen.get("timeout") == P.ANTHROPIC_TIMEOUT)
+b = P._anthropic_params("claude-opus-5-6", "s", "st", "u", "medium", 8192)
+check("batch params carry the same body", b["thinking"] == {"type": "adaptive"} and b["output_config"] == {"effort": "medium"}
+      and "temperature" not in b and b["max_tokens"] >= 16_000)
+
+# --- response reading ---
+U = lambda o=5: O(input_tokens=10, output_tokens=o, cache_read_input_tokens=0, cache_creation_input_tokens=0)
+def stub(*resps):
+    calls = []
+    class S:
+        class messages:
+            @staticmethod
+            def create(**kw):
+                calls.append(kw)
+                r = resps[min(len(calls), len(resps)) - 1]
+                if isinstance(r, Exception):
+                    raise r
+                return r
+    return S, calls
+think = O(type="thinking", thinking="", signature="sig")
+S, calls = stub(O(content=[think, O(type="text", text="Çeviri.")], stop_reason="end_turn", usage=U()))
+t, tk = P._call_anthropic(S, "claude-opus-5-6", "s", "", "u", "medium", 4096)
+check("thinking block first: the text block is read", t == "Çeviri." and len(calls) == 1, t)
+S, calls = stub(O(content=[think], stop_reason="end_turn", usage=U(7)), O(content=[think, O(type="text", text="İkinci.")], stop_reason="end_turn", usage=U(9)))
+t, tk = P._call_anthropic(S, "claude-opus-5-6", "s", "", "u", "medium", 4096)
+check("no text block: asked once more", t == "İkinci." and len(calls) == 2, (t, len(calls)))
+check("...and both calls are counted", tk["output"] == 16 and tk["input"] == 20, tk)
+S, calls = stub(O(content=[think], stop_reason="end_turn", usage=U(7)))
+try:
+    P._call_anthropic(S, "claude-opus-5-6", "s", "", "u", "medium", 4096); r = None
+except P.NoText as e:
+    r = e
+check("no text twice: an error, not an empty translation", r is not None and len(calls) == 2 and r.tokens["output"] == 14, r and r.tokens)
+S, calls = stub(O(content=[], stop_reason="refusal", stop_details=O(category="cyber"), usage=U(0)))
+try:
+    P._call_anthropic(S, "claude-opus-5-6", "s", "", "u", "medium", 4096); r = None
+except P.NoText as e:
+    r = e
+check("refusal: not asked again, said in Turkish with its category", r is not None and len(calls) == 1 and "reddetti" in str(r) and "cyber" in str(r), r)
+S, calls = stub(O(content=[think], stop_reason="max_tokens", usage=U(16000)))
+try:
+    P._call_anthropic(S, "claude-opus-5-6", "s", "", "u", "medium", 4096); r = None
+except P.NoText as e:
+    r = e
+check("cut off before any text: max_tokens named", r is not None and "max_tokens" in str(r), r)
+S, calls = stub(O(content=[think, O(type="text", text="Yarım")], stop_reason="max_tokens", usage=U(16000)))
+t, tk = P._call_anthropic(S, "claude-opus-5-6", "s", "", "u", "medium", 4096)
+check("cut off with text: truncated flag still set", t == "Yarım" and tk.get("truncated"), tk)
+req = httpx.Request("POST", "https://api.anthropic.com/v1/messages")
+ret = anthropic.BadRequestError("This model requires a 30-day data retention configuration for your organization.",
+                                response=httpx.Response(400, request=req), body=None)
+S, calls = stub(ret)
+try:
+    P._call_anthropic(S, "claude-opus-5-6", "s", "", "u", "medium", 4096); r = None
+except Exception as e:
+    r = e
+check("retention 400: the Turkish message", str(r) == "Bu model için hesabında 30 günlük veri saklama açık olmalı (Console › Workspace ayarları).", r)
+other = anthropic.BadRequestError("max_tokens: too large", response=httpx.Response(400, request=req), body=None)
+S, calls = stub(other)
+try:
+    P._call_anthropic(S, "claude-opus-5-6", "s", "", "u", "medium", 4096); r = None
+except Exception as e:
+    r = e
+check("other 400s pass through unchanged", isinstance(r, anthropic.BadRequestError), r)
+
+# call(): the cost of a no-text error rides on it
+P._client_for = lambda p: stub(O(content=[think], stop_reason="end_turn", usage=U(1000)))[0]
+try:
+    P.call("anthropic", "claude-opus-5-6", "s", "", "u", effort="medium"); r = None
+except P.NoText as e:
+    r = e
+check("call(): a no-text error carries the cost of both calls", r is not None and approx(r.cost, (20 * 4 + 2000 * 20) / 1e6), r and r.cost)
+
+# batch results: a succeeded answer with no text is an error with its cost
+class BR:
+    class messages:
+        class batches:
+            @staticmethod
+            def results(bid):
+                return [O(custom_id="a", result=O(type="succeeded", message=O(content=[think], stop_reason="end_turn", usage=U(100), max_tokens=16000))),
+                        O(custom_id="b", result=O(type="succeeded", message=O(content=[think, O(type="text", text="Tamam.")], stop_reason="end_turn", usage=U(100), max_tokens=16000)))]
+P._client_for = lambda p: BR
+res = {r[0]: r for r in P.batch_results("x", "claude-opus-5-6")}
+check("batch: no text is an error with its (half) cost", res["a"][1] is None and res["a"][4] and res["a"][3] > 0 and res["a"][2], res["a"])
+check("batch: a text answer as before", res["b"][1] == "Tamam." and res["b"][4] == "", res["b"])
 
 print("FAILED %d" % failed if failed else "ALL PASS")
 sys.exit(1 if failed else 0)

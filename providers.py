@@ -54,12 +54,18 @@ PROVIDERS = {
             # Sonnet 4.6, so any model here without it falls through to the
             # old budget_tokens branch in _call_anthropic and 400s the moment
             # a paragraph is run with effort != "off".
+            #
+            # Prices as on platform.claude.com/docs/en/about-claude/pricing, checked 2026-12-22.
+            "claude-fable-5-2": {"label": "Fable 5.2", "in": 8.0, "out": 40.0, "cache_write": 16.0, "cache_read": 0.20, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-fable-5-1": {"label": "Fable 5.1", "in": 10.0, "out": 50.0, "cache_write": 20.0, "cache_read": 0.25, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
-            "claude-opus-5-5": {"label": "Opus 5.5", "in": 4.0, "out": 20.0, "cache_write": 8.0, "cache_read": 0.20, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
-            "claude-sonnet-5-5": {"label": "Sonnet 5.5", "in": 2.0, "out": 10.0, "cache_write": 4.0, "cache_read": 0.10, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
+            "claude-opus-5-6": {"label": "Opus 5.6", "in": 4.0, "out": 20.0, "cache_write": 8.0, "cache_read": 0.20, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
+            "claude-sonnet-5-6": {"label": "Sonnet 5.6", "in": 2.0, "out": 10.0, "cache_write": 4.0, "cache_read": 0.10, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-haiku-5-5": {"label": "Haiku 5.5", "in": 0.10, "out": 0.50, "cache_write": 0.20, "cache_read": 0.01, "effort": True, "thinking_style": "adaptive",
                                  "long_context": {"over": 100_000, "in": 0.50, "out": 2.50, "cache_write": 1.00, "cache_read": 0.05}},
             # --- legacy ---
+            # Opus 5.5 stays the app's default model (server.DEFAULT_MODEL); the pickers keep showing the default.
+            "claude-opus-5-5": {"label": "Opus 5.5", "legacy": True, "in": 4.0, "out": 20.0, "cache_write": 8.0, "cache_read": 0.20, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
+            "claude-sonnet-5-5": {"label": "Sonnet 5.5", "legacy": True, "in": 2.0, "out": 10.0, "cache_write": 4.0, "cache_read": 0.10, "effort": True, "thinking_style": "adaptive", "thinking_always_on": True},
             "claude-opus-5": {"label": "Opus 5", "legacy": True, "in": 5.0, "out": 25.0, "cache_write": 10.0, "cache_read": 0.50, "effort": True, "thinking_style": "adaptive"},
             "claude-opus-4-8": {"label": "Opus 4.8", "legacy": True, "in": 5.0, "out": 25.0, "cache_write": 10.0, "cache_read": 0.50, "effort": True, "thinking_style": "adaptive"},
             "claude-sonnet-5": {"label": "Sonnet 5", "legacy": True, "in": 2.0, "out": 10.0, "cache_write": 4.0, "cache_read": 0.20, "effort": True, "thinking_style": "adaptive"},
@@ -187,8 +193,18 @@ def _stop_info(stop_reason, output_tokens, cap):
 # Anthropic
 # --------------------------------------------------------------------------
 
+# Adaptive thinking is spent out of max_tokens; below this the answer can be cut off after a long think.
+ANTHROPIC_MIN_TOKENS = 16_000
+# Given explicitly: without it the SDK refuses a non-streaming request whose max_tokens could take over 10 minutes
+# (above ~21k), which "high" effort reached (8192 + 16000).
+ANTHROPIC_TIMEOUT = 600.0
+RETENTION_MSG = "Bu model için hesabında 30 günlük veri saklama açık olmalı (Console › Workspace ayarları)."
+
+
 def _anthropic_params(model, system_text, standing_context, per_call_text, effort, max_tokens):
-    """The request body of one Anthropic call: the same for a call made now and one inside a Message Batch."""
+    """The request body of one Anthropic call: the same for a call made now and one inside a Message Batch. No
+    sampling parameters, no prefill (the last message is the user's), no beta headers: the current models refuse
+    the first two and need none of the third."""
     info = PROVIDERS["anthropic"]["models"][model]
     thinking_style = info.get("thinking_style", "budget")
     if info.get("thinking_always_on") and effort == "off":
@@ -200,7 +216,7 @@ def _anthropic_params(model, system_text, standing_context, per_call_text, effor
             # a sibling top-level field, and "enabled" isn't a valid type for them.
             extra_body = {"thinking": {"type": "adaptive"}, "output_config": {"effort": effort}}
             # thinking tokens are spent out of max_tokens: leave room so the visible answer keeps its full cap
-            max_tokens += EFFORT_BUDGETS[effort]
+            max_tokens = max(ANTHROPIC_MIN_TOKENS, max_tokens + EFFORT_BUDGETS[effort])
         else:
             budget = EFFORT_BUDGETS[effort]
             extra_body = {"thinking": {"type": "enabled", "budget_tokens": budget}}
@@ -221,9 +237,41 @@ def _anthropic_params(model, system_text, standing_context, per_call_text, effor
             "messages": [{"role": "user", "content": content}]}
 
 
+class NoText(RuntimeError):
+    """An answer with no text block (thinking only, a refusal, cut off): never written as an empty translation.
+    tokens: what the calls cost, summed."""
+    def __init__(self, msg, tokens):
+        super().__init__(msg)
+        self.tokens = tokens
+
+
+def _no_text_msg(resp, tokens):
+    if tokens.get("stop_reason") == "refusal":
+        cat = getattr(getattr(resp, "stop_details", None), "category", None)
+        return "Model bu paragrafı çevirmeyi reddetti" + (f" ({cat})." if cat else ".")
+    if tokens.get("truncated"):
+        return "Model yanıtı metne geçmeden kesildi (max_tokens)."
+    return "Model metin döndürmedi (stop_reason: %s)." % tokens.get("stop_reason")
+
+
+def _friendly_error(msg):
+    """An API error's message, the data-retention 400 in Turkish (Opus 5.6 and Fable 5.2 need 30-day retention)."""
+    return RETENTION_MSG if "retention" in (msg or "").lower() else msg
+
+
+def _sum_tokens(a, b):
+    if not a:
+        return b
+    out = dict(b)
+    for k in ("input", "output", "cache_read", "cache_write"):
+        out[k] = (a.get(k, 0) or 0) + (b.get(k, 0) or 0)
+    return out
+
+
 def _anthropic_answer(resp, max_tokens):
-    """(text, tokens) of an Anthropic message, from a call made now or a Message Batch result."""
-    text = "".join(b.text for b in resp.content if b.type == "text").strip()
+    """(text, tokens) of an Anthropic message, from a call made now or a Message Batch result. The blocks are read by
+    type: thinking blocks can come first, and there may be no text block at all (then text is "")."""
+    text = "".join(b.text for b in resp.content if getattr(b, "type", None) == "text").strip()
     u = resp.usage
     # input_tokens is already the uncached remainder (the prompt is input + cache_read + cache_write); subtracting
     # the cache counts again dropped the per-call part (paragraph, neighbours, memory) from the log and the cost
@@ -239,9 +287,25 @@ def _anthropic_answer(resp, max_tokens):
 
 
 def _call_anthropic(client, model, system_text, standing_context, per_call_text, effort, max_tokens):
+    """One call; an answer with no text is asked once more, then raised as NoText (a refusal is not asked again)."""
+    import anthropic
     params = _anthropic_params(model, system_text, standing_context, per_call_text, effort, max_tokens)
     body = {k: params.pop(k) for k in ("thinking", "output_config") if k in params}
-    return _anthropic_answer(client.messages.create(**params, extra_body=body), params["max_tokens"])
+    spent = None
+    for attempt in (1, 2):
+        try:
+            resp = client.messages.create(**params, extra_body=body, timeout=ANTHROPIC_TIMEOUT)
+        except anthropic.BadRequestError as e:
+            msg = _friendly_error(str(getattr(e, "message", "") or e))
+            if msg == RETENTION_MSG:
+                raise RuntimeError(msg) from e
+            raise
+        text, tokens = _anthropic_answer(resp, params["max_tokens"])
+        spent = _sum_tokens(spent, tokens)
+        if text:
+            return text, spent
+        if tokens.get("stop_reason") == "refusal" or attempt == 2:
+            raise NoText(_no_text_msg(resp, tokens), spent)
 
 
 # Message Batches ("gece modu"): half price, answers within 24 hours (usually under one). Anthropic only.
@@ -275,10 +339,12 @@ def batch_results(batch_id, model):
         res = r.result
         if res.type == "succeeded":
             text, tokens = _anthropic_answer(res.message, getattr(res.message, "max_tokens", None))
-            out.append((r.custom_id, text, tokens, compute_cost("anthropic", model, tokens, batch=True), ""))
+            cost = compute_cost("anthropic", model, tokens, batch=True)
+            # an answer with no text is an error (paid for): the night run sends it once more on its own
+            out.append((r.custom_id, text or None, tokens, cost, "" if text else _no_text_msg(res.message, tokens)))
         else:
             err = getattr(getattr(res, "error", None), "error", None)
-            out.append((r.custom_id, None, None, 0.0, getattr(err, "message", None) or res.type))
+            out.append((r.custom_id, None, None, 0.0, _friendly_error(getattr(err, "message", None)) or res.type))
     return out
 
 
@@ -372,7 +438,11 @@ def call(provider, model, system_text, standing_context, per_call_text, effort="
         effort = "off"
 
     client = _client_for(provider)
-    text, tokens = _DISPATCH[provider](client, model, system_text, standing_context, per_call_text, effort, max_tokens)
+    try:
+        text, tokens = _DISPATCH[provider](client, model, system_text, standing_context, per_call_text, effort, max_tokens)
+    except NoText as e:
+        e.cost = compute_cost(provider, model, e.tokens)      # paid for: the caller may log it
+        raise
     cost = compute_cost(provider, model, tokens)
     return text, cost, tokens
 
