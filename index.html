@@ -234,6 +234,8 @@
     letter-spacing:.04em;color:var(--ink);padding:0 0 12px;margin-bottom:10px;border-bottom:1px solid var(--rule);}
   .tr-confirm span{flex:0 1 auto;} .tr-confirm a{color:var(--pencil);}
   .tr-confirm .tr-scope[aria-pressed="true"]{color:var(--ink);text-decoration:underline;text-underline-offset:3px;}
+  .tr-confirm .tr-model{font:inherit;letter-spacing:inherit;color:var(--ink);background:transparent;border:none;padding:0 2px;cursor:pointer;
+    width:auto;field-sizing:content;display:inline-block;vertical-align:baseline;}
   .tr-confirm button{padding:0;} .tr-confirm button:hover{color:var(--ink);} .tr-confirm .tr-go{color:var(--pencil);}
   .tr-stop{border:1px solid var(--rule);padding:4px 10px;color:var(--pencil);}
   .tr-stop:hover{border-color:var(--pencil);}
@@ -3454,6 +3456,23 @@ function fmtDuration(ms){
   if(m<60) return `~${m} dk`;
   return `~${Math.floor(m/60)} sa${m%60?` ${m%60} dk`:''}`;
 }
+// The model a batch runs with, for the whole run: picked on the confirmation strip, the project's model when the strip
+// opens. The paragraphs' own model pickers do not count in a batch (their effort still does).
+let BATCH_MODEL=null, BATCH_ASK=0, BATCH_REASK=null;
+function batchModelSelect(nightOnly){
+  let h='';
+  MODEL_CATALOG.forEach(p=>{
+    if(nightOnly&&p.provider!=='anthropic') return;                // night mode: Anthropic's Message Batches only
+    const opts=p.models.map(m=>{
+      const v=p.provider+'::'+m.id;
+      if(m.legacy&&v!==BATCH_MODEL&&v!==P.model) return '';
+      return `<option value="${v}"${v===BATCH_MODEL?' selected':''}${p.has_key?'':' disabled'}>${esc(modelOptionLabel(m))}</option>`;
+    }).join('');
+    if(opts) h+=`<optgroup label="${esc(p.label)}">${opts}</optgroup>`;
+  });
+  return `<select class="tr-model" aria-label="Model" onchange="pickBatchModel(this.value)">${h}</select>`;
+}
+window.pickBatchModel=v=>{ BATCH_MODEL=v; return BATCH_REASK&&BATCH_REASK(); };
 window.openBatchMenu=(e)=>{
   e.stopPropagation(); const m=$('tr-menu'); m.classList.toggle('hidden');
   const nb=$('tr-night'); if(nb){ nb.classList.toggle('hidden',!nightModel(P.model)); nb.setAttribute('aria-pressed',String(NIGHT_PICK&&nightModel(P.model))); }
@@ -3461,11 +3480,12 @@ window.openBatchMenu=(e)=>{
 // scope: page, section, rest, sel (the selection, translated together); mode as for batchTargets, given once the
 // translator has chosen to re-translate. Without a mode: the untranslated; when there are none, the two
 // re-translation choices; for a selection with translated paragraphs in it, overwrite or skip them.
-window.askBatch=async(scope,mode)=>{
+window.askBatch=async(scope,mode,keep)=>{
   $('tr-menu').classList.add('hidden');
   if(BATCH.running||nightActive()) return;
   if(scope==='page'&&selActive()) scope='sel';
-  if(!mode&&NIGHT_PICK&&(scope==='section'||scope==='rest')&&nightModel(P.model)) return askNight(scope);
+  if(!keep) BATCH_MODEL=findModelInfo(P.model)?P.model:defaultModel();
+  if(!mode&&NIGHT_PICK&&(scope==='section'||scope==='rest')&&nightModel(P.model)) return askNight(scope,true);
   const bar=$('tr-confirm'), show=h=>{ bar.innerHTML=h; bar.classList.remove('hidden'); };
   if(!mode){
     const fresh=batchTargets(scope), all=batchTargets(scope,'all');
@@ -3477,12 +3497,15 @@ window.askBatch=async(scope,mode)=>{
   }
   const list=batchTargets(scope,mode);
   if(!list.length) return show(`<span>Çevrilecek paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`);
+  const model=BATCH_MODEL, ask=++BATCH_ASK;
+  BATCH_REASK=()=>askBatch(scope,mode,true);
   let est={cost:null,ms:10000};
-  try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(P.model))).json(); }catch(e){}
+  try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(model))).json(); }catch(e){}
+  if(ask!==BATCH_ASK) return;                                   // the model was changed meanwhile: the newer ask draws
   const cost=est.cost!=null?` · tahmini $${(est.cost*list.length).toFixed(2)}`:'';
   const ok=list.filter(i=>P.finals[i]!=null&&P.approved[i]).length, hand=list.filter(handEdited).length;
   const lost=mode==='new'?[]:[ok&&`${trPoss(ok)} onaylı`,hand&&`${trPoss(hand)} elle düzeltilmiş`].filter(Boolean);
-  show(`<span>${list.length} paragraf${lost.length?' · '+lost.join(', '):''}${cost} · ${fmtDuration(batchMs(jobSizes(batchJobs(list,P.model,P.id,scope==='sel')),est.ms))}</span>`+
+  show(`<span>${list.length} paragraf${lost.length?' · '+lost.join(', '):''} · ${batchModelSelect(false)}${cost} · ${fmtDuration(batchMs(jobSizes(batchJobs(list,model,P.id,scope==='sel')),est.ms))}</span>`+
     `<button class="tr-go" onclick="startBatch('${scope}','${mode}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`);
 };
 // the two re-translation choices for a scope; from the menu with the scopes to pick from in front
@@ -3504,7 +3527,7 @@ window.closeBatchBar=()=>{ $('tr-confirm').classList.add('hidden'); };
 window.startBatch=async(scope,mode='new')=>{
   closeBatchBar();
   if(BATCH.running||nightActive()) return;
-  const model=P.model, pid=P.id;
+  const model=BATCH_MODEL||P.model, pid=P.id;
   const list=batchTargets(scope,mode), jobs=batchJobs(list,model,pid,scope==='sel');
   if(mode!=='new') jobs.forEach(j=>{ j.redo=true; });
   if(scope==='sel'){ MERGE_SEL=[]; SEL_ANCHOR=null; updateRail(); }
@@ -3670,15 +3693,19 @@ function nightLabel(n){
   if(n.status==='running'&&!n.done) return 'GECE ÇEVİRİSİ · ilk sonuçlar bekleniyor (genelde 2–6 dk)';
   return `${n.status==='stopping'?'DURDURULUYOR':'GECE ÇEVİRİSİ'} · dalga ${n.wave} · ${tr(n.done)} / ${tr(n.total)} ¶ · $${n.cost.toFixed(2)}`;
 }
-async function askNight(scope){
+async function askNight(scope,keep){
+  if(!keep||!nightModel(BATCH_MODEL)) BATCH_MODEL=P.model;
   const list=batchTargets(scope), bar=$('tr-confirm');
   const where={section:'Bu bölümde',rest:'Kitapta'}[scope];
   if(!list.length){ bar.innerHTML=`<span>${where} çevrilmemiş paragraf yok.</span><button onclick="closeBatchBar()">Kapat</button>`; bar.classList.remove('hidden'); return; }
+  const model=BATCH_MODEL, ask=++BATCH_ASK;
+  BATCH_REASK=()=>askNight(scope,true);
   let est={cost:null};
-  try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(P.model))).json(); }catch(e){}
+  try{ est=await (await fetch('/spending/estimate?model='+encodeURIComponent(model))).json(); }catch(e){}
+  if(ask!==BATCH_ASK) return;
   const cost=est.cost!=null?` · tahmini $${(est.cost*list.length/2).toFixed(2)}`:'';
-  const waves=nightWaves(list,P.model,P.id).length;
-  bar.innerHTML=`<span>${list.length} paragraf · gece modu${cost} · ${fmtDuration(waves*NIGHT_WAVE_MS)}</span>`+
+  const waves=nightWaves(list,model,P.id).length;
+  bar.innerHTML=`<span>${list.length} paragraf · ${batchModelSelect(true)} · gece modu${cost} · ${fmtDuration(waves*NIGHT_WAVE_MS)}</span>`+
     `<button class="tr-go" onclick="startNight('${scope}')">Başlat</button><button onclick="closeBatchBar()">Vazgeç</button>`;
   bar.classList.remove('hidden');
 }
@@ -3686,9 +3713,10 @@ window.startNight=async(scope)=>{
   closeBatchBar();
   if(BATCH.running||nightActive()) return;
   const list=batchTargets(scope); if(!list.length) return;
-  const payload={model:P.model,id:P.id,name:P.name,source_lang:P.source_lang,target_lang:P.target_lang,
+  const model=nightModel(BATCH_MODEL)?BATCH_MODEL:P.model;
+  const payload={model,id:P.id,name:P.name,source_lang:P.source_lang,target_lang:P.target_lang,
     synopsis:P.synopsis,terms:P.terms,rules:P.rules||'',style_examples:P.styleExamples,typography:P.typography!==false,
-    waves:nightWaves(list,P.model,P.id)};
+    waves:nightWaves(list,model,P.id)};
   let res,data;
   try{ res=await fetch('/night/start',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}); data=await res.json(); }
   catch(e){ data={error:'Server unreachable.'}; res={ok:false}; }

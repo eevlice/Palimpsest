@@ -1,7 +1,7 @@
 // Run: node tests/batch_frontend.js
 // Batch translation, with the real functions pulled out of index.html (no copies) and the translation call faked:
 // which paragraphs a scope takes, the first call alone, then at most BATCH_PARALLEL at once, started in book order, one retry then a mark,
-// stopping, and a paragraph moved or written meanwhile. Synthetic text only.
+// stopping, and a paragraph moved or written meanwhile; the model picked on the confirmation strip. Synthetic text only.
 const fs = require('fs'), path = require('path');
 const src = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 function fn(name) {
@@ -40,13 +40,26 @@ ${line('const handEdited=')}
 ${line('const BATCH_PARALLEL=')}
 ${line('let BATCH=')}
 ${line('const BATCH_ERR=')}
-const LOG={calls:[], groups:[], prevs:[], groupBad:{}, group:false, starts:[], active:0, maxActive:0, fail:{}, delay:5, warned:[]};
+const LOG={models:[], fetches:[], calls:[], groups:[], prevs:[], groupBad:{}, group:false, starts:[], active:0, maxActive:0, fail:{}, delay:5, warned:[]};
 function typeOf(i){ return /^!\\[/.test(P.segments[i])?{type:'image'}:/^\\|/.test(P.segments[i])?{type:'table'}:/^# /.test(P.segments[i])?{type:'heading',level:1}:{type:'para'}; }
 function computeSections(segs){ const starts=segs.map((s,i)=>/^# /.test(s)?i:-1).filter(i=>i>=0), n=segs.length;
   const secs=starts.map((st,k)=>({start:st,end:k+1<starts.length?starts[k+1]:n})); const secOf=new Int32Array(n);
   secs.forEach((s,k)=>{ for(let i=s.start;i<s.end;i++) secOf[i]=k; }); return {secs,secOf}; }
-function findModelInfo(m){ return {effort:true,effort_min:'low'}; }
+function findModelInfo(m){ return /^gone::/.test(m)?null:{effort:true,effort_min:'low'}; }   // gone: a model no longer in the catalog
+const MODEL_CATALOG=[{provider:'anthropic',label:'Claude',has_key:true,models:[{id:'m',label:'Opus T'},{id:'m2',label:'Sonnet T'},{id:'old',label:'Old T',legacy:true}]},
+                     {provider:'openai',label:'ChatGPT',has_key:true,models:[{id:'g',label:'GPT T'}]}];
+const esc=s=>String(s), modelOptionLabel=m=>m.legacy?m.label+' (eski)':m.label, defaultModel=()=>'anthropic::m';
+const EST={'anthropic::m':0.01,'anthropic::m2':0.004,'openai::g':0.002};
+async function fetch(url,opts){
+  LOG.fetches.push(url+(opts?' '+opts.body:''));
+  const est=/estimate[?]model=(.*)$/.exec(url);
+  if(est){ const m=decodeURIComponent(est[1]); if(LOG.slow&&LOG.slow[m]) await new Promise(r=>setTimeout(r,LOG.slow[m])); return {ok:true,json:async()=>({cost:EST[m],ms:1000})}; }
+  if(url==='/night/start') return {ok:true,json:async()=>({status:'running',wave:1,done:0,total:1,cost:0})};
+  throw new Error('unexpected fetch '+url);
+}
+function nightPoll(){}
 async function fetchTranslation(i,model,effort){
+  LOG.models.push(model);
   const t=P.segments[i]; LOG.calls.push(t); LOG.active++; LOG.starts.push(LOG.active); LOG.maxActive=Math.max(LOG.maxActive,LOG.active);
   await new Promise(r=>setTimeout(r,LOG.delay));
   LOG.active--;
@@ -55,6 +68,7 @@ async function fetchTranslation(i,model,effort){
   return {final:'TR '+t, cost:0.01, tokens:{}};
 }
 async function fetchGroup(idx,model,effort){
+  LOG.models.push(model);
   const ts=idx.map(i=>P.segments[i]); LOG.calls.push('G:'+ts.join('|')); LOG.groups.push(idx.slice());
   LOG.prevs.push(prevPairs(idx[0]).filter(x=>x.tgt).map(x=>x.tgt));
   LOG.active++; LOG.starts.push(LOG.active); LOG.maxActive=Math.max(LOG.maxActive,LOG.active);
@@ -67,9 +81,12 @@ function neighborText(i,dir){ const j=i+dir; return j<0||j>=P.segments.length?''
 function memoryPairs(i){ return []; }
 function showTranslation(){} function updateProgress(){} function renderRail(){} function queueSave(){} function updateRail(){} function renderWindow(){}
 function updateSegWarn(i){ LOG.warned.push(i); } function closeBatchBar(){} function railGoto(){}
-const $=id=>id.startsWith('seg-')?null:({classList:{toggle(){},add(){},remove(){}},innerHTML:'',set disabled(v){},set textContent(v){},contains(){return false}});
-${['needsTranslation', 'batchTargets', 'batchEffort', 'batchIndex', 'batchMs', 'fmtDuration', 'applyTranslation', 'groupable', 'batchJobs', 'batchGroup', 'batchOne', 'batchLabel', 'updateBatchUI', 'trPoss', 'batchLanes', 'prevPairs', 'clearForRedo'].map(fn).join('\n')}
+const EL={};
+const $=id=>id.startsWith('seg-')?null:(EL[id]=EL[id]||{classList:{toggle(){},add(){},remove(){}},innerHTML:'',setAttribute(){},set disabled(v){},set textContent(v){},contains(){return false}});
+${['needsTranslation', 'batchModelSelect', 'redoChoices', 'askNight', 'batchTargets', 'batchEffort', 'batchIndex', 'batchMs', 'fmtDuration', 'applyTranslation', 'groupable', 'batchJobs', 'batchGroup', 'batchOne', 'batchLabel', 'updateBatchUI', 'trPoss', 'batchLanes', 'prevPairs', 'clearForRedo'].map(fn).join('\n')}
 ${line('let NIGHT_PICK=')}
+${line('const NIGHT_POLL=')}
+${line('let BATCH_MODEL=')}
 ${line('const nightModel=')}
 ${line('const nightActive=')}
 ${['nightWaves', 'nightLabel'].map(fn).join('\n')}
@@ -80,8 +97,14 @@ ${line('const jobSizes=')}
 ${line('const batchStep=')}
 ${block('window.startBatch=')}
 ${block('window.stopBatch=')}
+${block('window.askBatch=')}
+${block('window.pickBatchModel=')}
+function askBatch(...a){ return window.askBatch(...a); }
+${block('window.startNight=')}
 return {LOG, setSel:a=>{MERGE_SEL=a}, getSel:()=>MERGE_SEL, trPoss, setP:p=>{P=p}, getP:()=>P, setWin:v=>{winStart=v}, batch:()=>BATCH, err:()=>BATCH_ERR,
-  batchTargets, batchJobs, batchLanes, jobSizes, prevPairs, nightWaves, nightLabel, setNight:n=>{NIGHT=n}, nightActive, batchEffort, batchMs, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch};`;
+  batchTargets, batchJobs, batchLanes, jobSizes, prevPairs, nightWaves, nightLabel, setNight:n=>{NIGHT=n}, nightActive, batchEffort, batchMs, fmtDuration, startBatch:window.startBatch, stopBatch:window.stopBatch,
+  askBatch:window.askBatch, pickBatchModel:window.pickBatchModel, startNight:window.startNight, bar:()=>$('tr-confirm').innerHTML,
+  setNightPick:v=>{NIGHT_PICK=v}, setNIGHT:n=>{NIGHT=n}};`;
 const api = new Function(code)();
 
 function project(n) {
@@ -254,6 +277,50 @@ function project(n) {
   await api.startBatch('sel', 'new');
   check('together, skip: the translated one is left, the two others go alone (not next to each other)',
         P.finals[2] === 'Onaylı.' && api.LOG.calls.join('|') === 'Paragraph number 1.|Paragraph number 3.', api.LOG.calls);
+
+  // the model on the confirmation strip: the project's to start with, one for the whole run, the estimate follows it
+  P = project(12); P.model = 'anthropic::m'; api.setP(P); api.setSel([]); api.setWin(0); api.LOG.group = true;
+  api.LOG.fetches.length = 0; api.LOG.models.length = 0;
+  await api.askBatch('page');
+  const sel = h => (/<select class="tr-model"[\s\S]*?<\/select>/.exec(h) || [''])[0];
+  const picked = h => (/<option value="([^"]+)" selected/.exec(sel(h)) || [])[1];
+  let bar = api.bar();
+  check('strip: the project\'s model picked, its estimate (10 paragraphs x $0.01)',
+        picked(bar) === 'anthropic::m' && /tahmini \$0\.10/.test(bar) && api.LOG.fetches[0].includes('model=anthropic%3A%3Am'), bar);
+  check('strip: paragraphs, model, estimate, duration in that order',
+        /^<span>10 paragraf · <select[\s\S]*<\/select> · tahmini \$0\.10 · 1 dakikadan az<\/span>/.test(bar), bar);
+  check('strip: current models of every provider, a legacy one only when it is the project\'s',
+        sel(bar).includes('openai::g') && sel(bar).includes('anthropic::m2') && !sel(bar).includes('anthropic::old'), sel(bar));
+  await api.pickBatchModel('openai::g');
+  bar = api.bar();
+  check('strip: another model -> its estimate', picked(bar) === 'openai::g' && /tahmini \$0\.02/.test(bar), bar);
+  P.segEffort = {}; await api.startBatch('page');
+  check('run: every call with the picked model', api.LOG.models.length > 0 && api.LOG.models.every(m => m === 'openai::g'), api.LOG.models);
+  check('run: the project\'s own model is left as it was', P.model === 'anthropic::m');
+  P = project(12); P.model = 'anthropic::m'; api.setP(P);
+  await api.askBatch('section');
+  check('a new strip starts from the project\'s model again', picked(api.bar()) === 'anthropic::m', api.bar());
+  P = project(12); P.model = 'anthropic::old'; api.setP(P);
+  await api.askBatch('page');
+  check('a legacy project model is shown and picked', picked(api.bar()) === 'anthropic::old', sel(api.bar()));
+  // a slow estimate for a model given up on does not draw over the newer one
+  P = project(12); P.model = 'anthropic::m'; api.setP(P);
+  await api.askBatch('page');
+  api.LOG.slow = { 'anthropic::m2': 40 };
+  const slow = api.pickBatchModel('anthropic::m2'); await api.pickBatchModel('openai::g'); await slow;
+  check('strip: the last pick wins over a slower estimate', picked(api.bar()) === 'openai::g', sel(api.bar()));
+  api.LOG.slow = null;
+  // night mode: Anthropic models only, the picked one sent
+  api.setNightPick(true); api.LOG.fetches.length = 0;
+  await api.askBatch('section');
+  bar = api.bar();
+  check('night strip: Anthropic models only', /gece modu/.test(bar) && sel(bar).includes('anthropic::m2') && !sel(bar).includes('openai::g'), bar);
+  await api.pickBatchModel('anthropic::m2');
+  check('night strip: half the picked model\'s estimate (10 x $0.004 / 2)', /gece modu · tahmini \$0\.02/.test(api.bar()), api.bar());
+  await api.startNight('section');
+  const start = api.LOG.fetches.find(f => f.startsWith('/night/start'));
+  check('night: the picked model is sent', start && JSON.parse(start.slice('/night/start '.length)).model === 'anthropic::m2', start);
+  api.setNIGHT(null); api.setNightPick(false);
 
   console.log(failed ? 'FAILED ' + failed : 'ALL PASS');
   process.exit(failed ? 1 : 0);
