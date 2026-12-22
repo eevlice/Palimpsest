@@ -72,7 +72,8 @@ check("new models are not legacy", not any(cat[m]["legacy"] for m in ("claude-fa
 check("the first current Google model is Gemini 4 Carbon (the Google default)",
       [m for m, v in P.PROVIDERS["google"]["models"].items() if not v.get("legacy")][0] == "gemini-4-carbon")
 check("gpt-5.4 mini's label says when it shuts down", "11 Ocak 2027" in cat["gpt-5.4-mini"]["label"])
-check("models that cannot run without thinking have effort_min low", [m for m in cat if cat[m]["effort_min"] == "low"] == ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5"])
+check("models that cannot run without thinking have effort_min low", [m for m in cat if cat[m]["effort_min"] == "low"] == ["claude-fable-5-2", "claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-1", "claude-opus-5-5", "claude-sonnet-5-5",
+                                                                                          "gemini-4-carbon", "gemini-4-argon"])
 check("every new Claude model is adaptive", all(P.PROVIDERS["anthropic"]["models"][m].get("thinking_style") == "adaptive"
                                                for m in ("claude-fable-5-2", "claude-fable-5-1", "claude-opus-5-6", "claude-sonnet-5-6",
                                                          "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5")))
@@ -211,6 +212,37 @@ P._client_for = lambda p: BR
 res = {r[0]: r for r in P.batch_results("x", "claude-opus-5-6")}
 check("batch: no text is an error with its (half) cost", res["a"][1] is None and res["a"][4] and res["a"][3] > 0 and res["a"][2], res["a"])
 check("batch: a text answer as before", res["b"][1] == "Tamam." and res["b"][4] == "", res["b"])
+
+# --- Gemini 4: thinking by level, implicit cache writes from 12 Jan 2027 ---
+gseen = {}
+def gstub(prompt=1000, cached=0, out=50, thoughts=20):
+    class G:
+        class models:
+            @staticmethod
+            def generate_content(**kw):
+                gseen.clear(); gseen.update(kw)
+                return O(text="Çeviri.", candidates=[O(finish_reason=O(name="STOP"))],
+                         usage_metadata=O(prompt_token_count=prompt, cached_content_token_count=cached,
+                                          candidates_token_count=out, thoughts_token_count=thoughts))
+    return G
+for ef, want in (("off", "LOW"), ("low", "LOW"), ("medium", "MEDIUM"), ("high", "HIGH")):
+    P._call_google(gstub(), "gemini-4-carbon", "s", "st", "u", ef, 4096)
+    tc = gseen["config"].thinking_config
+    check(f"carbon {ef}: thinking_level {want} sent, no budget", tc is not None and str(getattr(tc.thinking_level, "value", tc.thinking_level)) == want
+          and tc.thinking_budget is None, tc)
+P._call_google(gstub(), "gemini-3.8-flash", "s", "st", "u", "off", 4096)
+check("gemini 3.8 flash at off: no thinking config, as before", gseen["config"].thinking_config is None)
+P._call_google(gstub(), "gemini-3.8-flash", "s", "st", "u", "medium", 4096)
+check("gemini 3.8 flash: still a thinking budget", gseen["config"].thinking_config.thinking_budget == P.EFFORT_BUDGETS["medium"])
+_, gt = P._call_google(gstub(1000, 600), "gemini-4-carbon", "s", "st", "u", "off", 4096)
+check("carbon before 12 Jan 2027: no cache write counted", (gt["input"], gt["cache_read"], gt["cache_write"], gt["output"]) == (400, 600, 0, 70), gt)
+info = P.PROVIDERS["google"]["models"]["gemini-4-carbon"]
+info["implicit_cache_write_from"] = "2000-01-01"         # as if the date had come
+_, gt2 = P._call_google(gstub(1000, 600), "gemini-4-carbon", "s", "st", "u", "off", 4096)
+info["implicit_cache_write_from"] = P.GEMINI4_CACHE_WRITE_FROM
+check("carbon from 12 Jan 2027: the uncached input is a cache write", (gt2["input"], gt2["cache_read"], gt2["cache_write"]) == (0, 600, 400), gt2)
+check("...billed at 1.25x input ($5)", approx(P.compute_cost("google", "gemini-4-carbon", gt2), (400 * 5 + 600 * 0.20 + 70 * 20) / 1e6))
+check("carbon's cache-write date is 12 Jan 2027", P.GEMINI4_CACHE_WRITE_FROM == "2027-01-12" and P._price("google", "gemini-4-carbon")["cache_write"] == 5.0)
 
 print("FAILED %d" % failed if failed else "ALL PASS")
 sys.exit(1 if failed else 0)

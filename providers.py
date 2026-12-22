@@ -32,6 +32,7 @@ EFFORT_BUDGETS = {"low": 2000, "medium": 6000, "high": 16000}
 # GPT-6 catalog; 272k input tokens is ASSUMED here (the figure OpenAI printed for the GPT-5.4 generation).
 # Change this one constant if the pricing page ever names a different one.
 OPENAI_LONG_CONTEXT_OVER = 272_000
+GEMINI4_CACHE_WRITE_FROM = "2027-01-12"
 
 # Price fields are $/1M tokens, standard tier. Optional per-model keys:
 #   legacy:             True = kept only so cost accounting and projects that already use the model keep working;
@@ -104,13 +105,20 @@ PROVIDERS = {
         "models": {
             # The first current model is the Google default (index.html defaultModel). Price as on
             # aistudio.google.com/docs/pricing (paid tier, Standard), checked 2026-12-22.
-            "gemini-4-carbon": {"label": "Gemini 4 Carbon", "in": 4.0, "out": 20.0, "cache_read": 0.20, "effort": True},
+            # Gemini 4 (aistudio.google.com/docs/thinking, /caching, checked 2026-12-22): thinking by level
+            # (low/medium/high, medium by default, no off); implicit caching only, and from 12 Jan 2027 a request's
+            # input that is not read from the cache is written to it at 1.25x the input price.
+            "gemini-4-carbon": {"label": "Gemini 4 Carbon", "in": 4.0, "out": 20.0, "cache_read": 0.20, "cache_write": 5.0,
+                                "effort": True, "thinking_style": "level", "thinking_always_on": True,
+                                "implicit_cache_write_from": GEMINI4_CACHE_WRITE_FROM},
             "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "in": 0.75, "out": 3.75, "cache_read": 0.075, "effort": True,
                                  "dated": [("2027-01-01", {"in": 1.50, "out": 7.50, "cache_read": 0.15})]},
             "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "in": 0.30, "out": 2.50, "cache_read": 0.03, "effort": False},
             # --- legacy ---
             # deprecated: since 2026-12-15 its requests are served by gemini-4-carbon
-            "gemini-4-argon": {"label": "Gemini 4 Argon", "legacy": True, "in": 2.0, "out": 10.0, "cache_read": 0.10, "effort": True,
+            "gemini-4-argon": {"label": "Gemini 4 Argon", "legacy": True, "in": 2.0, "out": 10.0, "cache_read": 0.10, "cache_write": 5.0,
+                               "effort": True, "thinking_style": "level", "thinking_always_on": True,
+                               "implicit_cache_write_from": GEMINI4_CACHE_WRITE_FROM,
                                "dated": [("2026-12-01", {"in": 4.0, "out": 20.0, "cache_read": 0.20})]},
             "gemini-3.1-pro": {"label": "Gemini 3.1 Pro", "legacy": True, "in": 2.0, "out": 12.0, "cache_read": 0.40, "effort": True},
             "gemini-3.5-flash": {"label": "Gemini 3.5 Flash", "legacy": True, "in": 1.5, "out": 9.0, "cache_read": 0.30, "effort": True},
@@ -407,7 +415,14 @@ def _call_google(client, model, system_text, standing_context, per_call_text, ef
         system_instruction=system_text,
         max_output_tokens=max_tokens,
     )
-    if model_supports_effort("google", model) and effort != "off":
+    info = PROVIDERS["google"]["models"][model]
+    if info.get("thinking_style") == "level":
+        # Gemini 4 thinks by level and cannot stop: "off" is its lowest level, and the level is always sent (left
+        # out it would be medium)
+        level = "low" if effort == "off" else effort
+        config.thinking_config = types.ThinkingConfig(thinking_level=level.upper())
+        config.max_output_tokens = max(max_tokens, EFFORT_BUDGETS[level] + 2048)
+    elif model_supports_effort("google", model) and effort != "off":
         budget = EFFORT_BUDGETS[effort]
         config.thinking_config = types.ThinkingConfig(thinking_budget=budget)
         config.max_output_tokens = max(max_tokens, budget + 2048)
@@ -425,9 +440,13 @@ def _call_google(client, model, system_text, standing_context, per_call_text, ef
     cands = getattr(resp, "candidates", None) or []
     finish = getattr(cands[0], "finish_reason", None) if cands else None
     finish = getattr(finish, "name", finish)
+    uncached, written = max(0, prompt_tokens - cached), 0
+    since = info.get("implicit_cache_write_from")
+    if since and datetime.date.today() >= datetime.date.fromisoformat(since):
+        uncached, written = 0, uncached          # the usage reports no write count: what is not read is written
     return text, {
-        "input": max(0, prompt_tokens - cached), "output": output_tokens + thoughts,
-        "cache_read": cached, "cache_write": 0,
+        "input": uncached, "output": output_tokens + thoughts,
+        "cache_read": cached, "cache_write": written,
         **_stop_info(finish, output_tokens + thoughts, config.max_output_tokens),
     }
 
